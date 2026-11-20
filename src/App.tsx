@@ -46,7 +46,7 @@ const ISTANBUL_CONTRACTOR_PRESETS = [
     label: 'Kadıköy · Caferağa (Moda)',
     ilId: 342,
     ilceId: 34205,
-    mahalleId: 3420501,
+    mahalleId: 148996,
     ada: '124',
     parsel: '8',
     note: 'Bağdat Caddesi/Moda aksı, kentsel dönüşüm potansiyeli yüksek',
@@ -55,16 +55,16 @@ const ISTANBUL_CONTRACTOR_PRESETS = [
     label: 'Beşiktaş · Levent',
     ilId: 341,
     ilceId: 34108,
-    mahalleId: 3410801,
-    ada: '412',
-    parsel: '14',
+    mahalleId: 125358,
+    ada: '852',
+    parsel: '61',
     note: 'Ticari ve prestijli rezidans imarlı arsa',
   },
   {
-    label: 'Fatih · Haseki Sultan',
+    label: 'Fatih · Sultanahmet',
     ilId: 341,
     ilceId: 34116,
-    mahalleId: 3411601,
+    mahalleId: 125033,
     ada: '89',
     parsel: '3',
     note: 'Tarihi yarımada, butik konut/turizm imarlı parsel',
@@ -73,9 +73,9 @@ const ISTANBUL_CONTRACTOR_PRESETS = [
     label: 'Şişli · Teşvikiye',
     ilId: 341,
     ilceId: 34124,
-    mahalleId: 3412401,
-    ada: '154',
-    parsel: '6',
+    mahalleId: 149462,
+    ada: '830',
+    parsel: '2',
     note: 'Nişantaşı çeperi, kat karşılığı yüksek değerli arsa',
   },
 ];
@@ -95,7 +95,7 @@ export function App() {
 
   const [selectedIlId, setSelectedIlId] = useState<number>(341); // Istanbul Avrupa default
   const [selectedIlceId, setSelectedIlceId] = useState<number>(34116); // Fatih default
-  const [selectedMahalleId, setSelectedMahalleId] = useState<number>(3411601); // Haseki Sultan default
+  const [selectedMahalleId, setSelectedMahalleId] = useState<number>(125033); // Sultanahmet default
   const [adaNo, setAdaNo] = useState<string>('89');
   const [parselNo, setParselNo] = useState<string>('3');
 
@@ -221,7 +221,7 @@ export function App() {
         if (!active) return;
         setIlceler(list);
         if (list.length > 0) {
-          setSelectedIlceId(list[0].id);
+          setSelectedIlceId((prev) => (list.some((c) => c.id === prev) ? prev : list[0].id));
         }
       })
       .catch(() => {
@@ -241,7 +241,7 @@ export function App() {
         if (!active) return;
         setMahalleler(list);
         if (list.length > 0) {
-          setSelectedMahalleId(list[0].id);
+          setSelectedMahalleId((prev) => (list.some((m) => m.id === prev) ? prev : list[0].id));
         }
       })
       .catch(() => {

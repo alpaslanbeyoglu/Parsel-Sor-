@@ -332,7 +332,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
           </div>
           <div class="mt-2 pt-2 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
             <span>Koordinat: ${mLat.toFixed(4)}, ${mLng.toFixed(4)}</span>
-            ${props.kaynak === 'TKGM-IBB-Canli' ? '<span class="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">Canlı CBS</span>' : ''}
+            ${props.kaynak === 'TKGM-IBB-Canli' || props.kaynak === 'TKGM-Canli' ? '<span class="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">Canlı CBS</span>' : ''}
           </div>
           <div class="mt-2 pt-2 border-t border-slate-200 grid grid-cols-3 gap-1 text-center text-[10px] font-bold">
             <a href="${props.tkgmUrl || `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${mLat}/${mLng}`}" target="_blank" rel="noopener noreferrer" class="py-1 px-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded transition-colors">TKGM ↗</a>

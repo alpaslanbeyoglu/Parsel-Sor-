@@ -62,7 +62,7 @@ export const ParcelDetailsPanel: React.FC<ParcelDetailsPanelProps> = ({
 
   const p = parcel.properties;
   const geo = p.jeoteknik;
-  const isLive = p.kaynak === 'TKGM-IBB-Canli';
+  const isLive = p.kaynak === 'TKGM-IBB-Canli' || p.kaynak === 'TKGM-Canli';
   const koseList = Array.isArray(p.koseKoordinatlari) ? p.koseKoordinatlari : [];
 
   const centerLat = Number(p.merkezEnlem) || 41.0082;

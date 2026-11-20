@@ -184,85 +184,201 @@ function generateGeotechnicalData(ilceName: string, lat: number, lng: number) {
 }
 
 // ==========================================
-// LIVE TKGM / İBB KENT REHBERİ GATEWAY CLIENT
+// LIVE TKGM MEGSIS REST API CLIENT
 // ==========================================
-let cachedIbbToken: string | null = null;
-let tokenExpiresAt = 0;
-let cachedParselServiceUrl = 'https://sehirharitasigateway.ibb.gov.tr/api/mfQG/arcgis/rest/services/Parsel/MapServer/0/query?f=geojson';
+const TKGM_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  'Referer': 'https://parselsorgu.tkgm.gov.tr/',
+  'Accept': 'application/json',
+};
 
-async function getIbbGatewayToken(): Promise<string | null> {
-  const now = Date.now();
-  if (cachedIbbToken && now < tokenExpiresAt) {
-    return cachedIbbToken;
+const TKGM_PROVINCE_IDS: Record<number, number> = {
+  341: 56, // İstanbul Avrupa -> TKGM İstanbul (56)
+  342: 56, // İstanbul Anadolu -> TKGM İstanbul (56)
+  6: 28,   // Ankara -> TKGM Ankara (28)
+  35: 57,  // İzmir -> TKGM İzmir (57)
+};
+
+// In-memory caches for fast response without repetitive external calls
+const tkgmDistrictCache = new Map<number, Array<{ id: number; text: string }>>();
+const tkgmNeighborhoodCache = new Map<number, AdminRecord[]>();
+let tkgmLastFailureAt = 0;
+const TKGM_FAILURE_COOLDOWN_MS = 60 * 1000;
+
+function normalizeTrUpper(val: string): string {
+  return val
+    .trim()
+    .replace(/Istanbul/gi, 'İstanbul')
+    .replace(/Kadiköy/gi, 'Kadıköy')
+    .toLocaleUpperCase('tr-TR');
+}
+
+function normalizeTrMatch(val: string): string {
+  return val
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/i̇/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/\bmahallesi\b|\bmahalle\b|\bmah\b/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function parseTurkishArea(raw: unknown, fallbackSqm: number): number {
+  if (typeof raw === 'number' && !isNaN(raw)) return raw;
+  const str = String(raw || '').trim();
+  if (!str) return fallbackSqm;
+
+  // Handle "1,000.95" (US) vs "1.000,95" / "286,00" (TR)
+  let normalized = str;
+  if (/,\d{1,2}$/.test(str)) {
+    normalized = str.replace(/\./g, '').replace(',', '.');
+  } else if (/\.\d{1,2}$/.test(str)) {
+    normalized = str.replace(/,/g, '');
+  } else {
+    normalized = str.replace(/[.,]/g, '');
   }
 
+  const num = parseFloat(normalized);
+  return !isNaN(num) && num > 0 ? num : fallbackSqm;
+}
+
+function computePolygonCentroid(geom: any, fallbackLat = 41.0082, fallbackLng = 28.9784): { lat: number; lng: number } {
+  if (!geom || !geom.coordinates || geom.coordinates.length === 0) {
+    return { lat: fallbackLat, lng: fallbackLng };
+  }
+  const ring: number[][] = geom.type === 'MultiPolygon' ? geom.coordinates[0][0] : geom.coordinates[0];
+  if (!ring || ring.length === 0) {
+    return { lat: fallbackLat, lng: fallbackLng };
+  }
+  let sumLat = 0;
+  let sumLng = 0;
+  const count = ring.length > 1 ? ring.length - 1 : ring.length;
+  for (let i = 0; i < count; i++) {
+    sumLng += Number(ring[i][0]) || fallbackLng;
+    sumLat += Number(ring[i][1]) || fallbackLat;
+  }
+  return {
+    lat: Number((sumLat / count).toFixed(6)),
+    lng: Number((sumLng / count).toFixed(6)),
+  };
+}
+
+async function fetchTkgmDistrictIdForLocal(localIlce: AdminRecord): Promise<number | null> {
+  const tkgmIlId = TKGM_PROVINCE_IDS[localIlce.parentId || 341] || 56;
+  let list = tkgmDistrictCache.get(tkgmIlId);
+  if (!list) {
+    if (Date.now() - tkgmLastFailureAt < TKGM_FAILURE_COOLDOWN_MS) return null;
+    try {
+      const res = await fetch(`https://cbsapi.tkgm.gov.tr/megsiswebapi.v3.1/api/idariYapi/ilceListe/${tkgmIlId}`, {
+        headers: TKGM_HEADERS,
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      list = (json.features || []).map((f: any) => ({
+        id: Number(f.properties?.id),
+        text: String(f.properties?.text || ''),
+      }));
+      if (list && list.length > 0) {
+        tkgmDistrictCache.set(tkgmIlId, list);
+      }
+    } catch {
+      tkgmLastFailureAt = Date.now();
+      return null;
+    }
+  }
+  if (!list || list.length === 0) return null;
+  const target = normalizeTrMatch(localIlce.text);
+  const found = list.find((d) => normalizeTrMatch(d.text) === target) || list.find((d) => normalizeTrMatch(d.text).includes(target));
+  return found ? found.id : null;
+}
+
+async function fetchTkgmNeighborhoodsForLocalDistrict(localIlceId: number): Promise<AdminRecord[] | null> {
+  const cached = tkgmNeighborhoodCache.get(localIlceId);
+  if (cached) return cached;
+
+  const localIlce = ILCELER.find((c) => c.id === localIlceId);
+  if (!localIlce) return null;
+
+  const tkgmIlceId = await fetchTkgmDistrictIdForLocal(localIlce);
+  if (!tkgmIlceId) return null;
+
+  if (Date.now() - tkgmLastFailureAt < TKGM_FAILURE_COOLDOWN_MS) return null;
+
   try {
-    const res = await fetch('https://sehirharitasigateway.ibb.gov.tr/auth/anonim?lang=tr', {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      },
+    const res = await fetch(`https://cbsapi.tkgm.gov.tr/megsiswebapi.v3.1/api/idariYapi/mahalleListe/${tkgmIlceId}`, {
+      headers: TKGM_HEADERS,
+      signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) return null;
-    const data = await res.json();
-    const token = data['ABC-3903258-571632'];
-    if (token) {
-      cachedIbbToken = token;
-      tokenExpiresAt = now + 40 * 60 * 1000; // cache for 40 mins
-      if (data.generalServices?.parselGeometry?.url) {
-        cachedParselServiceUrl = data.generalServices.parselGeometry.url;
-      }
-      return token;
+    const json = await res.json();
+    const features = Array.isArray(json.features) ? json.features : [];
+    if (features.length === 0) return null;
+
+    const mapped: AdminRecord[] = features
+      .map((f: any) => {
+        const centroid = computePolygonCentroid(f.geometry, localIlce.lat, localIlce.lng);
+        return {
+          id: Number(f.properties?.id),
+          parentId: localIlceId,
+          text: normalizeTrUpper(String(f.properties?.text || 'MERKEZ')),
+          lat: centroid.lat,
+          lng: centroid.lng,
+          zoom: 16,
+          isIstanbul: localIlce.isIstanbul,
+          yaka: localIlce.yaka,
+        };
+      })
+      .filter((m: AdminRecord) => Boolean(m.id && m.text))
+      .sort((a: AdminRecord, b: AdminRecord) => a.text.localeCompare(b.text, 'tr-TR'));
+
+    if (mapped.length > 0) {
+      tkgmNeighborhoodCache.set(localIlceId, mapped);
+      return mapped;
     }
-  } catch (err) {
-    console.warn('IBB gateway token fetch error:', err);
+  } catch {
+    tkgmLastFailureAt = Date.now();
   }
   return null;
 }
 
-// Convert live IBB/MEGSIS feature to our ParcelFeature structure
-function formatLiveIbbFeature(rawFeature: any, queryLat?: number, queryLng?: number) {
-  const p = rawFeature.properties || {};
-  const geom = rawFeature.geometry;
+function formatLiveTkgmFeature(rawFeature: any) {
+  const p = rawFeature?.properties || {};
+  const geom = rawFeature?.geometry;
   if (!geom || !geom.coordinates || geom.coordinates.length === 0) return null;
 
-  // Geometry is Polygon: coordinates[0] is outer ring
   const ring: number[][] = geom.type === 'MultiPolygon' ? geom.coordinates[0][0] : geom.coordinates[0];
   if (!ring || ring.length < 3) return null;
 
-  // Calculate polygon metrics
   const { areaSqm, perimeterM } = computePolygonMetrics(ring);
+  const { lat: centerLat, lng: centerLng } = computePolygonCentroid(geom);
 
-  // Compute centroid
-  let sumLat = 0;
-  let sumLng = 0;
-  const numPts = ring.length - 1 || 1;
-  for (let i = 0; i < numPts; i++) {
-    sumLng += ring[i][0];
-    sumLat += ring[i][1];
-  }
-  const centerLat = Number((sumLat / numPts).toFixed(6));
-  const centerLng = Number((sumLng / numPts).toFixed(6));
+  const ilAd = normalizeTrUpper(String(p.ilAd || 'İSTANBUL'));
+  const ilceAd = normalizeTrUpper(String(p.ilceAd || 'FATİH'));
+  const mahalleAd = normalizeTrUpper(String(p.mahalleAd || 'MERKEZ'));
+  const adaNo = String(p.adaNo || '1');
+  const parselNo = String(p.parselNo || '1');
 
-  const ilceAd = String(p.ILCE_TEXT || p.ILCE_ADI || 'KADIKÖY').toUpperCase();
-  const mahalleAd = String(p.MAHALLE_ADI || p.TAPUMAHADI || 'MERKEZ').toUpperCase();
-  const adaNo = String(p.ADA || '100');
-  const parselNo = String(p.PARSEL || '1');
+  const rawArea = parseTurkishArea(p.alan, areaSqm);
+  const alanFormatted =
+    new Intl.NumberFormat('tr-TR', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(rawArea) + ' m²';
 
-  const rawArea = Number(p.TAPUALAN || p.KADASTROALAN) || areaSqm;
-  const alanFormatted = new Intl.NumberFormat('tr-TR', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(rawArea) + ' m²';
-
-  const nitelik = p.TAPUCINSI ? String(p.TAPUCINSI).trim() : 'Arsa (İmar Parseli)';
-  const pafta = p.PAFTA || p.SE_ANNO_CAD_DATA || `PAFTA-${adaNo}`;
-  const mevkii = `${mahalleAd} Mevkii`;
-  const zeminKmdurum = p.KMDURUM === 1 ? 'Kat Mülkiyeti Kurulmuş' : 'Kat İrtifakı / Zemin';
+  const nitelik = p.nitelik ? String(p.nitelik).trim() : 'Arsa (İmar Parseli)';
+  const pafta = p.pafta ? String(p.pafta).trim() : `PAFTA-${adaNo}`;
+  const mevkii = p.mevkii ? String(p.mevkii).trim() : `${mahalleAd} Mevkii`;
+  const zeminKmdurum = p.zeminKmdurum ? String(p.zeminKmdurum).trim() : 'Kat İrtifakı / Zemin';
 
   const koseKoordinatlari = ring.slice(0, -1).map(([lng, lat], idx) => ({
     no: idx + 1,
-    lat: Number(lat.toFixed(6)),
-    lng: Number(lng.toFixed(6)),
+    lat: Number(Number(lat).toFixed(6)),
+    lng: Number(Number(lng).toFixed(6)),
   }));
 
   const jeoteknik = generateGeotechnicalData(ilceAd, centerLat, centerLng);
@@ -275,12 +391,12 @@ function formatLiveIbbFeature(rawFeature: any, queryLat?: number, queryLng?: num
     type: 'Feature' as const,
     geometry: geom,
     properties: {
-      id: `${adaNo}-${parselNo}-${p.OBJECTID || Date.now()}`,
-      ilId: 341,
-      ilAd: 'İSTANBUL',
-      ilceId: Number(p.ILCE_ADI) || 34100,
+      id: `${p.mahalleId || '0'}-${adaNo}-${parselNo}`,
+      ilId: Number(p.ilId) || 56,
+      ilAd,
+      ilceId: Number(p.ilceId) || 518,
       ilceAd,
-      mahalleId: Number(p.TAPUMAHID) || 3410001,
+      mahalleId: Number(p.mahalleId) || 125033,
       mahalleAd,
       adaNo,
       parselNo,
@@ -290,16 +406,14 @@ function formatLiveIbbFeature(rawFeature: any, queryLat?: number, queryLng?: num
       mevkii,
       pafta,
       zeminKmdurum,
-      ozet: `İSTANBUL / ${ilceAd} / ${mahalleAd} - Ada: ${adaNo} Parsel: ${parselNo}`,
+      ozet: `${ilAd} / ${ilceAd} / ${mahalleAd} - Ada: ${adaNo} Parsel: ${parselNo}`,
       cevreUzunlugu: perimeterM,
       merkezEnlem: centerLat,
       merkezBoylam: centerLng,
       sorguTarihi: new Date().toISOString(),
-      kaynak: 'TKGM-IBB-Canli' as const,
+      kaynak: 'TKGM-Canli' as const,
       koseKoordinatlari,
       jeoteknik,
-      megsisId: p.MEGSISID || undefined,
-      takbisId: p.TAKBISID || undefined,
       tkgmUrl,
       kentRehberiUrl,
       eplanUrl,
@@ -307,81 +421,55 @@ function formatLiveIbbFeature(rawFeature: any, queryLat?: number, queryLng?: num
   };
 }
 
-async function queryLiveIbbParcelByCoordinate(lat: number, lng: number) {
-  const token = await getIbbGatewayToken();
-  if (!token) return null;
-
+async function queryLiveTkgmParcelByCoordinate(lat: number, lng: number) {
+  if (Date.now() - tkgmLastFailureAt < TKGM_FAILURE_COOLDOWN_MS) return null;
   try {
-    const delta = 0.00015;
-    const env = `${(lng - delta).toFixed(6)},${(lat - delta).toFixed(6)},${(lng + delta).toFixed(6)},${(lat + delta).toFixed(6)}`;
-    const url = `${cachedParselServiceUrl}&geometry=${env}&geometryType=esriGeometryEnvelope&inSR=4326&spatialRel=esriSpatialRelIntersects&outFields=*`;
+    const url = `https://cbsapi.tkgm.gov.tr/megsiswebapi.v3/api/parsel/${lat.toFixed(6)}/${lng.toFixed(6)}`;
     const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        'ABC-3903258-571632': token,
-        'Referer': 'https://harita.istanbul/',
-      },
+      headers: TKGM_HEADERS,
+      signal: AbortSignal.timeout(4500),
     });
     if (!res.ok) return null;
     const data = await res.json();
-    if (data.features && data.features.length > 0) {
-      return formatLiveIbbFeature(data.features[0], lat, lng);
-    }
-  } catch (err) {
-    console.warn('Live IBB coordinate query error:', err);
+    return formatLiveTkgmFeature(data);
+  } catch {
+    tkgmLastFailureAt = Date.now();
+    return null;
   }
-  return null;
 }
 
-async function queryLiveIbbParcelByAdaParsel(ada: string, parsel: string, ilceText?: string) {
-  const token = await getIbbGatewayToken();
-  if (!token) return null;
+async function queryLiveTkgmParcelByAdaParsel(mahalleId: number, ada: string, parsel: string) {
+  if (Date.now() - tkgmLastFailureAt < TKGM_FAILURE_COOLDOWN_MS) return null;
+
+  // If caller passed a legacy local mahalleId (e.g. 3411601), resolve it to a real TKGM mahalleId
+  let resolvedMahalleId = mahalleId;
+  const legacyMahalle = MAHALLELER.find((m) => m.id === mahalleId);
+  if (legacyMahalle && legacyMahalle.parentId) {
+    const liveList = await fetchTkgmNeighborhoodsForLocalDistrict(legacyMahalle.parentId);
+    if (liveList && liveList.length > 0) {
+      const target = normalizeTrMatch(legacyMahalle.text);
+      const matched =
+        liveList.find((m) => normalizeTrMatch(m.text) === target) ||
+        liveList.find((m) => normalizeTrMatch(m.text).includes(target) || target.includes(normalizeTrMatch(m.text)));
+      if (matched) {
+        resolvedMahalleId = matched.id;
+      }
+    }
+  }
 
   try {
-    // Attempt 1: Filter with Ada, Parsel, and District
-    let whereClause = `ADA='${ada.trim()}' AND PARSEL='${parsel.trim()}'`;
-    if (ilceText) {
-      whereClause += ` AND ILCE_TEXT='${ilceText.trim().toUpperCase()}'`;
-    }
-
-    let url = `${cachedParselServiceUrl}&where=${encodeURIComponent(whereClause)}&outFields=*`;
-    let res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        'ABC-3903258-571632': token,
-        'Referer': 'https://harita.istanbul/',
-      },
+    const url = `https://cbsapi.tkgm.gov.tr/megsiswebapi.v3/api/parsel/${resolvedMahalleId}/${encodeURIComponent(ada.trim())}/${encodeURIComponent(parsel.trim())}`;
+    const res = await fetch(url, {
+      headers: TKGM_HEADERS,
+      signal: AbortSignal.timeout(4500),
     });
-
-    if (res.ok) {
-      let data = await res.json();
-      if (data.features && data.features.length > 0) {
-        return formatLiveIbbFeature(data.features[0]);
-      }
-    }
-
-    // Attempt 2: If district didn't match, query just Ada and Parsel
-    if (ilceText) {
-      const fallbackWhere = `ADA='${ada.trim()}' AND PARSEL='${parsel.trim()}'`;
-      const fallbackUrl = `${cachedParselServiceUrl}&where=${encodeURIComponent(fallbackWhere)}&outFields=*`;
-      const fbRes = await fetch(fallbackUrl, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-          'ABC-3903258-571632': token,
-          'Referer': 'https://harita.istanbul/',
-        },
-      });
-      if (fbRes.ok) {
-        const fbData = await fbRes.json();
-        if (fbData.features && fbData.features.length > 0) {
-          return formatLiveIbbFeature(fbData.features[0]);
-        }
-      }
-    }
-  } catch (err) {
-    console.warn('Live IBB Ada/Parsel query error:', err);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return formatLiveTkgmFeature(data);
+  } catch {
+    tkgmLastFailureAt = Date.now();
+    return null;
   }
-  return null;
 }
 
 // High-fidelity fallback Cadastral Parcel Generator with realistic multi-point irregular boundary
@@ -393,6 +481,15 @@ function generateRealisticCadastralParcelFeature(
   customLng?: number
 ) {
   let mahalle = MAHALLELER.find((m) => m.id === mahalleId);
+  if (!mahalle) {
+    for (const cachedList of tkgmNeighborhoodCache.values()) {
+      const hit = cachedList.find((m) => m.id === mahalleId);
+      if (hit) {
+        mahalle = hit;
+        break;
+      }
+    }
+  }
   if (!mahalle) {
     mahalle = MAHALLELER.find((m) => m.parentId === mahalleId) || MAHALLELER[0];
   }
@@ -547,8 +644,14 @@ async function startServer() {
     res.json({ status: 'ok', data: matches });
   });
 
-  app.get('/api/tkgm/mahalleler/:ilceId', (req, res) => {
+  app.get('/api/tkgm/mahalleler/:ilceId', async (req, res) => {
     const ilceId = Number(req.params.ilceId);
+    const liveMatches = await fetchTkgmNeighborhoodsForLocalDistrict(ilceId);
+    if (liveMatches && liveMatches.length > 0) {
+      res.json({ status: 'ok', data: liveMatches, source: 'live' });
+      return;
+    }
+
     let matches = MAHALLELER.filter((m) => m.parentId === ilceId);
     if (matches.length === 0) {
       const parentDist = ILCELER.find((c) => c.id === ilceId);
@@ -564,10 +667,10 @@ async function startServer() {
         },
       ];
     }
-    res.json({ status: 'ok', data: matches });
+    res.json({ status: 'ok', data: matches, source: 'fallback' });
   });
 
-  // Query parcel by Ada and Parsel (Tries Live TKGM/IBB Gateway first, falls back gracefully)
+  // Query parcel by Ada and Parsel (Tries Live TKGM MEGSIS first, falls back gracefully)
   app.get('/api/tkgm/parsel/:mahalleId/:ada/:parsel', async (req, res) => {
     const mahalleId = Number(req.params.mahalleId);
     const ada = String(req.params.ada || '124').trim();
@@ -578,18 +681,11 @@ async function startServer() {
       return;
     }
 
-    const mahalle = MAHALLELER.find((m) => m.id === mahalleId);
-    const ilce = mahalle ? ILCELER.find((c) => c.id === mahalle.parentId) : undefined;
-
-    // 1. Try Live IBB / MEGSIS / TAKBIS Gateway
-    try {
-      const liveFeature = await queryLiveIbbParcelByAdaParsel(ada, parsel, ilce?.text);
-      if (liveFeature) {
-        res.json({ status: 'ok', feature: liveFeature, source: 'live' });
-        return;
-      }
-    } catch (e) {
-      console.warn('Live parcel query failed, falling back to cadastral simulation:', e);
+    // 1. Try Live TKGM MEGSIS REST API
+    const liveFeature = await queryLiveTkgmParcelByAdaParsel(mahalleId, ada, parsel);
+    if (liveFeature) {
+      res.json({ status: 'ok', feature: liveFeature, source: 'live' });
+      return;
     }
 
     // 2. High-fidelity Realistic Cadastral Fallback
@@ -597,7 +693,7 @@ async function startServer() {
     res.json({ status: 'ok', feature, source: 'fallback' });
   });
 
-  // Query parcel by coordinate (Tries Live TKGM/IBB Gateway first, falls back gracefully)
+  // Query parcel by coordinate (Tries Live TKGM MEGSIS first, falls back gracefully)
   app.get('/api/tkgm/koordinat', async (req, res) => {
     const lat = parseFloat(String(req.query.lat));
     const lng = parseFloat(String(req.query.lng));
@@ -607,15 +703,11 @@ async function startServer() {
       return;
     }
 
-    // 1. Try Live IBB / MEGSIS / TAKBIS Gateway
-    try {
-      const liveFeature = await queryLiveIbbParcelByCoordinate(lat, lng);
-      if (liveFeature) {
-        res.json({ status: 'ok', feature: liveFeature, source: 'live' });
-        return;
-      }
-    } catch (e) {
-      console.warn('Live coordinate query failed, falling back to cadastral simulation:', e);
+    // 1. Try Live TKGM MEGSIS REST API
+    const liveFeature = await queryLiveTkgmParcelByCoordinate(lat, lng);
+    if (liveFeature) {
+      res.json({ status: 'ok', feature: liveFeature, source: 'live' });
+      return;
     }
 
     // 2. High-fidelity Realistic Cadastral Fallback
