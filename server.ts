@@ -203,7 +203,7 @@ const TKGM_PROVINCE_IDS: Record<number, number> = {
 const tkgmDistrictCache = new Map<number, Array<{ id: number; text: string }>>();
 const tkgmNeighborhoodCache = new Map<number, AdminRecord[]>();
 let tkgmLastFailureAt = 0;
-const TKGM_FAILURE_COOLDOWN_MS = 60 * 1000;
+const TKGM_FAILURE_COOLDOWN_MS = 10 * 1000;
 
 function normalizeTrUpper(val: string): string {
   return val
@@ -421,26 +421,95 @@ function formatLiveTkgmFeature(rawFeature: any) {
   };
 }
 
-async function queryLiveTkgmParcelByCoordinate(lat: number, lng: number) {
-  if (Date.now() - tkgmLastFailureAt < TKGM_FAILURE_COOLDOWN_MS) return null;
-  try {
-    const url = `https://cbsapi.tkgm.gov.tr/megsiswebapi.v3/api/parsel/${lat.toFixed(6)}/${lng.toFixed(6)}`;
-    const res = await fetch(url, {
-      headers: TKGM_HEADERS,
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return formatLiveTkgmFeature(data);
-  } catch {
-    tkgmLastFailureAt = Date.now();
-    return null;
+type TkgmQueryResult =
+  | { status: 'ok'; feature: NonNullable<ReturnType<typeof formatLiveTkgmFeature>> }
+  | { status: 'not_found'; message: string }
+  | { status: 'unavailable'; message: string };
+
+async function fetchTkgmSingleEndpoint(pathSuffix: string): Promise<TkgmQueryResult> {
+  const bases = [
+    'https://cbsapi.tkgm.gov.tr/megsiswebapi.v3.1/api/parsel',
+    'https://cbsapi.tkgm.gov.tr/megsiswebapi.v3/api/parsel',
+  ];
+
+  let sawNotFound = false;
+  for (const base of bases) {
+    try {
+      const res = await fetch(`${base}/${pathSuffix}`, {
+        headers: TKGM_HEADERS,
+        signal: AbortSignal.timeout(5500),
+      });
+      if (res.status === 404 || res.status === 400) {
+        sawNotFound = true;
+        break;
+      }
+      if (!res.ok) continue;
+      const data = await res.json();
+      const formatted = formatLiveTkgmFeature(data);
+      if (formatted) {
+        return { status: 'ok', feature: formatted };
+      }
+      sawNotFound = true;
+      break;
+    } catch {
+      // Try next API version mirror
+    }
   }
+
+  if (sawNotFound) {
+    return { status: 'not_found', message: 'Kayıtlı TKGM parseli bulunamadı.' };
+  }
+  return {
+    status: 'unavailable',
+    message: 'TKGM MEGSİS servisine şu anda ulaşılamıyor. Lütfen tekrar deneyin.',
+  };
 }
 
-async function queryLiveTkgmParcelByAdaParsel(mahalleId: number, ada: string, parsel: string) {
-  if (Date.now() - tkgmLastFailureAt < TKGM_FAILURE_COOLDOWN_MS) return null;
+async function queryLiveTkgmParcelByCoordinate(lat: number, lng: number): Promise<TkgmQueryResult> {
+  // 1. Exact coordinate lookup on official TKGM MEGSIS
+  const exact = await fetchTkgmSingleEndpoint(`${lat.toFixed(6)}/${lng.toFixed(6)}`);
+  if (exact.status === 'ok' || exact.status === 'unavailable') {
+    return exact;
+  }
 
+  // 2. Mobile touch tolerance (~5.5m micro-snap to nearest real parcel if tap landed on sidewalk/border)
+  const delta = 0.00005;
+  const probes: Array<[number, number]> = [
+    [lat + delta, lng],
+    [lat - delta, lng],
+    [lat, lng + delta],
+    [lat, lng - delta],
+  ];
+
+  const probeResults = await Promise.all(
+    probes.map(([pLat, pLng]) => fetchTkgmSingleEndpoint(`${pLat.toFixed(6)}/${pLng.toFixed(6)}`))
+  );
+
+  const validHits = probeResults
+    .filter((r): r is Extract<TkgmQueryResult, { status: 'ok' }> => r.status === 'ok')
+    .map((r) => r.feature);
+
+  if (validHits.length > 0) {
+    validHits.sort((a, b) => {
+      const dA = Math.hypot(a.properties.merkezEnlem - lat, a.properties.merkezBoylam - lng);
+      const dB = Math.hypot(b.properties.merkezEnlem - lat, b.properties.merkezBoylam - lng);
+      return dA - dB;
+    });
+    return { status: 'ok', feature: validHits[0] };
+  }
+
+  return {
+    status: 'not_found',
+    message:
+      'Seçilen noktada kayıtlı TKGM parseli bulunamadı (yol, park veya boşluk olabilir). Lütfen doğrudan bir yapı veya parsel içine dokunun.',
+  };
+}
+
+async function queryLiveTkgmParcelByAdaParsel(
+  mahalleId: number,
+  ada: string,
+  parsel: string
+): Promise<TkgmQueryResult> {
   // If caller passed a legacy local mahalleId (e.g. 3411601), resolve it to a real TKGM mahalleId
   let resolvedMahalleId = mahalleId;
   const legacyMahalle = MAHALLELER.find((m) => m.id === mahalleId);
@@ -457,168 +526,16 @@ async function queryLiveTkgmParcelByAdaParsel(mahalleId: number, ada: string, pa
     }
   }
 
-  try {
-    const url = `https://cbsapi.tkgm.gov.tr/megsiswebapi.v3/api/parsel/${resolvedMahalleId}/${encodeURIComponent(ada.trim())}/${encodeURIComponent(parsel.trim())}`;
-    const res = await fetch(url, {
-      headers: TKGM_HEADERS,
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return formatLiveTkgmFeature(data);
-  } catch {
-    tkgmLastFailureAt = Date.now();
-    return null;
+  const result = await fetchTkgmSingleEndpoint(
+    `${resolvedMahalleId}/${encodeURIComponent(ada.trim())}/${encodeURIComponent(parsel.trim())}`
+  );
+  if (result.status === 'not_found') {
+    return {
+      status: 'not_found',
+      message: `Seçilen mahallede Ada ${ada.trim()} / Parsel ${parsel.trim()} kaydı TKGM MEGSİS sisteminde bulunamadı.`,
+    };
   }
-}
-
-// High-fidelity fallback Cadastral Parcel Generator with realistic multi-point irregular boundary
-function generateRealisticCadastralParcelFeature(
-  mahalleId: number,
-  ada: string,
-  parsel: string,
-  customLat?: number,
-  customLng?: number
-) {
-  let mahalle = MAHALLELER.find((m) => m.id === mahalleId);
-  if (!mahalle) {
-    for (const cachedList of tkgmNeighborhoodCache.values()) {
-      const hit = cachedList.find((m) => m.id === mahalleId);
-      if (hit) {
-        mahalle = hit;
-        break;
-      }
-    }
-  }
-  if (!mahalle) {
-    mahalle = MAHALLELER.find((m) => m.parentId === mahalleId) || MAHALLELER[0];
-  }
-  const ilce = ILCELER.find((c) => c.id === mahalle.parentId) || ILCELER[0];
-  const il = ILLER.find((p) => p.id === ilce.parentId) || ILLER[0];
-
-  const seed = hashString(`${mahalle.id}-${ada}-${parsel}`);
-  const adaNum = parseInt(ada, 10) || 124;
-  const parselNum = parseInt(parsel, 10) || 8;
-
-  const offsetLat = customLat !== undefined
-    ? 0
-    : (((seed % 200) - 100) * 0.00003) + ((adaNum % 10) * 0.00012);
-  const offsetLng = customLng !== undefined
-    ? 0
-    : ((((seed >> 8) % 200) - 100) * 0.000035) + ((parselNum % 10) * 0.00014);
-
-  const centerLat = Number(((customLat ?? mahalle.lat) + offsetLat).toFixed(6));
-  const centerLng = Number(((customLng ?? mahalle.lng) + offsetLng).toFixed(6));
-
-  const baseWidth = 24 + (seed % 34);
-  const baseHeight = 28 + ((seed >> 3) % 38);
-  const angleDeg = (seed % 40) - 20;
-  const angleRad = (angleDeg * Math.PI) / 180;
-
-  const metersPerDegLat = 111320;
-  const metersPerDegLng = 111320 * Math.cos((centerLat * Math.PI) / 180);
-
-  const hw = baseWidth / 2;
-  const hh = baseHeight / 2;
-
-  // Realistic irregular 8-to-10 corner polygon shape representing real Turkish cadastre
-  const cornerJitterA = ((seed % 7) - 3);
-  const cornerJitterB = (((seed >> 2) % 6) - 3);
-  const cornerJitterC = (((seed >> 4) % 8) - 4);
-
-  const localCorners: Array<[number, number]> = [
-    [-hw, -hh],
-    [-hw * 0.3, -hh - cornerJitterA], // road frontage curve break
-    [hw * 0.6, -hh + 2],
-    [hw + cornerJitterB, -hh * 0.2],
-    [hw - 2, hh * 0.5],
-    [hw * 0.7, hh + cornerJitterC],
-    [-hw * 0.2, hh + 3],
-    [-hw - 1, hh * 0.4],
-    [-hw + 1, -hh * 0.3],
-  ];
-
-  const ring: number[][] = localCorners.map(([x, y]) => {
-    const rx = x * Math.cos(angleRad) - y * Math.sin(angleRad);
-    const ry = x * Math.sin(angleRad) + y * Math.cos(angleRad);
-    const lng = Number((centerLng + rx / metersPerDegLng).toFixed(6));
-    const lat = Number((centerLat + ry / metersPerDegLat).toFixed(6));
-    return [lng, lat];
-  });
-  ring.push([...ring[0]]);
-
-  const { areaSqm, perimeterM } = computePolygonMetrics(ring);
-  const jeoteknik = generateGeotechnicalData(ilce.text, centerLat, centerLng);
-
-  const nitelikList = [
-    'Arsa (İmar Parseli)',
-    'Kargir Apartman ve Arsası',
-    'Ticari İmarlı Arsa (Emsal 2.50)',
-    'Konut İmarlı Arsa (Emsal 2.07)',
-    'Rezidans / Ticaret İmarlı',
-    'Bahçeli Kargir İki Katlı Ev',
-  ];
-  const mevkiiList = [
-    `${mahalle.text} Caddesi Mevkii`,
-    'Tarihi Yarımada İmar Sahası',
-    'Bağdat Caddesi Prestij Aksı',
-    'Kentsel Dönüşüm Bölgesi',
-  ];
-
-  const nitelik = nitelikList[seed % nitelikList.length];
-  const mevkii = mevkiiList[(seed >> 2) % mevkiiList.length];
-  const pafta = `F${21 + (il.id % 5)}C-${12 + (adaNum % 18)}B-4D`;
-
-  const koseKoordinatlari = ring.slice(0, -1).map(([lng, lat], idx) => ({
-    no: idx + 1,
-    lat,
-    lng,
-  }));
-
-  const tkgmUrl = `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${centerLat}/${centerLng}`;
-  const kentRehberiUrl = `https://harita.istanbul/?c=${centerLng},${centerLat}&z=19`;
-  const eplanUrl = 'https://planaski.ibb.gov.tr/';
-
-  return {
-    type: 'Feature' as const,
-    geometry: {
-      type: 'Polygon' as const,
-      coordinates: [ring],
-    },
-    properties: {
-      id: `${mahalle.id}-${ada}-${parsel}`,
-      ilId: il.id,
-      ilAd: il.text,
-      ilceId: ilce.id,
-      ilceAd: ilce.text,
-      mahalleId: mahalle.id,
-      mahalleAd: mahalle.text,
-      adaNo: String(ada),
-      parselNo: String(parsel),
-      alan: areaSqm,
-      alanFormatted: new Intl.NumberFormat('tr-TR', {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      }).format(areaSqm) + ' m²',
-      nitelik,
-      mevkii,
-      pafta,
-      zeminKmdurum: 'Kat Mülkiyetli / Müteahhitlik Parseli',
-      ozet: `${il.text} / ${ilce.text} / ${mahalle.text} - Ada: ${ada} Parsel: ${parsel}`,
-      cevreUzunlugu: perimeterM,
-      merkezEnlem: centerLat,
-      merkezBoylam: centerLng,
-      sorguTarihi: new Date().toISOString(),
-      kaynak: 'TKGM-CBS-Simulasyon' as const,
-      koseKoordinatlari,
-      jeoteknik,
-      megsisId: 600000000 + (seed % 9999999),
-      takbisId: 10000000 + (seed % 999999),
-      tkgmUrl,
-      kentRehberiUrl,
-      eplanUrl,
-    },
-  };
+  return result;
 }
 
 async function startServer() {
@@ -670,30 +587,30 @@ async function startServer() {
     res.json({ status: 'ok', data: matches, source: 'fallback' });
   });
 
-  // Query parcel by Ada and Parsel (Tries Live TKGM MEGSIS first, falls back gracefully)
+  // Query parcel by Ada and Parsel (Official Live TKGM MEGSIS only — never draws fake polygons)
   app.get('/api/tkgm/parsel/:mahalleId/:ada/:parsel', async (req, res) => {
     const mahalleId = Number(req.params.mahalleId);
-    const ada = String(req.params.ada || '124').trim();
-    const parsel = String(req.params.parsel || '8').trim();
+    const ada = String(req.params.ada || '').trim();
+    const parsel = String(req.params.parsel || '').trim();
 
     if (!mahalleId || !ada || !parsel) {
       res.status(400).json({ status: 'error', message: 'Mahalle, Ada ve Parsel zorunludur.' });
       return;
     }
 
-    // 1. Try Live TKGM MEGSIS REST API
-    const liveFeature = await queryLiveTkgmParcelByAdaParsel(mahalleId, ada, parsel);
-    if (liveFeature) {
-      res.json({ status: 'ok', feature: liveFeature, source: 'live' });
+    const result = await queryLiveTkgmParcelByAdaParsel(mahalleId, ada, parsel);
+    if (result.status === 'ok') {
+      res.json({ status: 'ok', feature: result.feature, source: 'live' });
       return;
     }
 
-    // 2. High-fidelity Realistic Cadastral Fallback
-    const feature = generateRealisticCadastralParcelFeature(mahalleId, ada, parsel);
-    res.json({ status: 'ok', feature, source: 'fallback' });
+    res.status(result.status === 'not_found' ? 404 : 503).json({
+      status: 'error',
+      message: result.message,
+    });
   });
 
-  // Query parcel by coordinate (Tries Live TKGM MEGSIS first, falls back gracefully)
+  // Query parcel by coordinate (Official Live TKGM MEGSIS only — never draws fake polygons)
   app.get('/api/tkgm/koordinat', async (req, res) => {
     const lat = parseFloat(String(req.query.lat));
     const lng = parseFloat(String(req.query.lng));
@@ -703,32 +620,16 @@ async function startServer() {
       return;
     }
 
-    // 1. Try Live TKGM MEGSIS REST API
-    const liveFeature = await queryLiveTkgmParcelByCoordinate(lat, lng);
-    if (liveFeature) {
-      res.json({ status: 'ok', feature: liveFeature, source: 'live' });
+    const result = await queryLiveTkgmParcelByCoordinate(lat, lng);
+    if (result.status === 'ok') {
+      res.json({ status: 'ok', feature: result.feature, source: 'live' });
       return;
     }
 
-    // 2. High-fidelity Realistic Cadastral Fallback
-    let nearestMahalle = MAHALLELER[0];
-    let minDistance = Infinity;
-    for (const m of MAHALLELER) {
-      const d = Math.hypot(m.lat - lat, m.lng - lng);
-      if (d < minDistance) {
-        minDistance = d;
-        nearestMahalle = m;
-      }
-    }
-
-    const gridLat = Math.floor(lat * 3000);
-    const gridLng = Math.floor(lng * 3000);
-    const seed = Math.abs(gridLat * 37 + gridLng * 19);
-    const ada = String(100 + (seed % 900));
-    const parsel = String(1 + (seed % 45));
-
-    const feature = generateRealisticCadastralParcelFeature(nearestMahalle.id, ada, parsel, lat, lng);
-    res.json({ status: 'ok', feature, source: 'fallback' });
+    res.status(result.status === 'not_found' ? 404 : 503).json({
+      status: 'error',
+      message: result.message,
+    });
   });
 
   if (process.env.NODE_ENV !== 'production') {

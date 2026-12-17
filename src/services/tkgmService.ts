@@ -44,7 +44,8 @@ export async function queryParcelByAdaParsel(
 export async function queryParcelByCoordinate(lat: number, lng: number): Promise<ParcelFeature> {
   const res = await fetch(`/api/tkgm/koordinat?lat=${lat.toFixed(6)}&lng=${lng.toFixed(6)}`);
   if (!res.ok) {
-    throw new Error('Seçilen koordinatta parsel verisi çözümlenemedi.');
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'Seçilen koordinatta kayıtlı TKGM parseli bulunamadı.');
   }
   const json = await res.json();
   return json.feature;
@@ -114,8 +115,14 @@ export function loadSavedParcels(): SavedParcelItem[] {
     if (!Array.isArray(parsed)) return [];
     
     const validItems: SavedParcelItem[] = [];
+    let purgedSimulated = false;
     for (const item of parsed) {
       if (!item || !item.feature) continue;
+      // Purge any legacy fake/simulated polygons so only authentic TKGM cadastre remains
+      if (item.feature.properties?.kaynak === 'TKGM-CBS-Simulasyon') {
+        purgedSimulated = true;
+        continue;
+      }
       const cleanFeature = sanitizeParcelFeature(item.feature);
       if (!cleanFeature) continue;
       validItems.push({
@@ -126,6 +133,9 @@ export function loadSavedParcels(): SavedParcelItem[] {
         contractorParams: item.contractorParams,
         feature: cleanFeature,
       });
+    }
+    if (purgedSimulated) {
+      saveParcelsToStorage(validItems);
     }
     return validItems;
   } catch {

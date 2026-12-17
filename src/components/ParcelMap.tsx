@@ -345,15 +345,15 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
       geoJsonLayer.bindPopup(popupHtml);
       geoJsonLayer.addTo(group);
 
-      // Center Label Marker
+      // Center Label Marker (auto-sized pill centered via CSS transform)
       const centerIcon = L.divIcon({
         className: 'custom-parcel-center',
         html: `<div class="tkgm-parcel-center-label">
-          <span class="w-2 h-2 rounded-full bg-sky-400 animate-ping"></span>
+          <span class="w-2 h-2 rounded-full bg-sky-400 shrink-0 animate-ping"></span>
           <span>Ada ${props.adaNo || '-'} / Parsel ${props.parselNo || '-'} · ${props.alanFormatted || ''}</span>
         </div>`,
-        iconSize: [180, 28],
-        iconAnchor: [90, 14],
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
       });
       L.marker([mLat, mLng], {
         icon: centerIcon,
@@ -368,9 +368,9 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
           const pLng = Number(pt.lng);
           if (isNaN(pLat) || isNaN(pLng)) return;
           const vm = L.circleMarker([pLat, pLng], {
-            radius: 5,
+            radius: 4,
             color: '#0f172a',
-            weight: 2,
+            weight: 1.5,
             fillColor: '#facc15',
             fillOpacity: 1,
           });
@@ -382,15 +382,25 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
         });
       }
 
-      // Zoom into parcel bounds
+      // Zoom into parcel bounds closely so exact parcel boundaries align with buildings
       const bounds = geoJsonLayer.getBounds();
       if (bounds && typeof bounds.isValid === 'function' && bounds.isValid()) {
-        map.flyToBounds(bounds, { padding: [60, 60], maxZoom: 18, duration: 0.8 });
+        map.flyToBounds(bounds, { padding: [55, 55], maxZoom: 19, duration: 0.7 });
       }
     } catch (renderErr) {
       console.warn('Parcel polygon render error caught:', renderErr);
     }
   }, [activeParcel, showVertices]);
+
+  // Clear temporary click ripple marker once query finishes (even if point had no parcel)
+  useEffect(() => {
+    if (!isLoading && clickMarkerRef.current && mapInstanceRef.current) {
+      try {
+        mapInstanceRef.current.removeLayer(clickMarkerRef.current);
+      } catch {}
+      clickMarkerRef.current = null;
+    }
+  }, [isLoading]);
 
   // Render Saved / Favorite Parcels on Map
   useEffect(() => {
@@ -446,7 +456,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
       )}
 
       {/* Floating Map Instructions / Click Mode Banner */}
-      <div className="absolute top-3 left-3 right-3 lg:right-auto z-[500] flex flex-wrap items-center gap-2 pointer-events-auto">
+      <div className="absolute top-3 left-3 right-16 lg:right-auto z-[500] flex flex-wrap items-center gap-2 pointer-events-auto">
         {/* Layer Switcher */}
         <div className="flex items-center gap-1 p-1 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-xl shadow-xl max-w-full overflow-x-auto">
           {(Object.keys(TILE_LAYERS) as MapBaseLayer[]).map((key) => (
