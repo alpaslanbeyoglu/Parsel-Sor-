@@ -392,7 +392,7 @@ export function App() {
   const favoriteCount = savedParcels.filter((i) => i.isFavorite).length;
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-slate-900 text-slate-900 overflow-hidden font-sans">
+    <div className="h-[100dvh] w-screen flex flex-col bg-slate-900 text-slate-900 overflow-hidden font-sans">
       {/* App Navigation Header */}
       <header className="flex items-center justify-between gap-4 px-4 sm:px-6 py-2.5 bg-slate-900 text-white border-b border-slate-800 shrink-0 z-30 shadow-md">
         <div className="flex items-center gap-2.5">

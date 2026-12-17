@@ -22,13 +22,19 @@ import {
 import type { MapBaseLayer, ParcelFeature, SavedParcelItem } from '../types/parcel';
 import { exportAsGeoJSON } from '../services/tkgmService';
 
-// Fix Leaflet default marker icons for Vite/ESM bundlers
-delete (L.Icon.Default.prototype as any)._getIconUrl;
-L.Icon.Default.mergeOptions({
-  iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
-  iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
-  shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
-});
+// Fix Leaflet default marker icons for Vite/ESM bundlers safely
+try {
+  if (L?.Icon?.Default?.prototype) {
+    delete (L.Icon.Default.prototype as any)._getIconUrl;
+    L.Icon.Default.mergeOptions({
+      iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
+      iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
+      shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
+    });
+  }
+} catch {
+  // Ignore icon patch errors
+}
 
 interface ParcelMapProps {
   activeParcel: ParcelFeature | null;
