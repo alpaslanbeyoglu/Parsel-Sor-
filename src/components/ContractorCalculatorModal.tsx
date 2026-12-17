@@ -30,8 +30,9 @@ import {
 interface ContractorCalculatorModalProps {
   parcel: ParcelFeature;
   initialParams?: ContractorParams;
-  onClose: () => void;
+  onClose?: () => void;
   onSaveParams: (parcelId: string, params: ContractorParams) => void;
+  embedded?: boolean;
 }
 
 export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps> = ({
@@ -39,6 +40,7 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
   initialParams,
   onClose,
   onSaveParams,
+  embedded = false,
 }) => {
   const p = parcel.properties;
   const arsaAlani = Math.max(1, Number(p.alan) || 0);
@@ -105,14 +107,15 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
 
   const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
 
-  // Close on Escape
+  // Close on Escape (only in modal mode)
   useEffect(() => {
+    if (embedded || !onClose) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [embedded, onClose]);
 
   const handleResetToDistrictBenchmark = () => {
     setEmsalText(String(benchmark.emsal));
@@ -321,26 +324,36 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
       aylikKiraYardimiTL,
       teklifTipi,
     });
-    onClose();
+    if (!embedded && onClose) {
+      onClose();
+    }
   };
 
   const eplanUrl = p.eplanUrl || 'https://planaski.ibb.gov.tr/';
 
-  return (
+  const panelBody = (
     <div
-      className="fixed inset-0 z-[1300] bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      className={
+        embedded
+          ? 'h-full w-full flex flex-col bg-slate-50 overflow-hidden'
+          : 'bg-white border-t sm:border border-slate-200 rounded-t-3xl sm:rounded-2xl max-w-3xl w-full max-h-[93dvh] flex flex-col overflow-hidden shadow-2xl'
+      }
+      onClick={(e) => e.stopPropagation()}
     >
-      <div className="bg-white border-t sm:border border-slate-200 rounded-t-3xl sm:rounded-2xl max-w-3xl w-full max-h-[93dvh] flex flex-col overflow-hidden shadow-2xl">
-        {/* Mobile Sheet Handle */}
+      {/* Mobile Sheet Handle (modal mode only) */}
+      {!embedded && (
         <div className="sm:hidden pt-2.5 pb-1 flex justify-center bg-slate-50 shrink-0">
           <div className="w-10 h-1.5 rounded-full bg-slate-300" />
         </div>
+      )}
 
-        {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-slate-200 bg-slate-50 shrink-0">
+      {/* Header */}
+      <div className="border-b border-slate-200 bg-white shrink-0">
+        <div
+          className={`flex items-center justify-between gap-2 px-4 sm:px-5 py-3 ${
+            embedded ? 'max-w-3xl mx-auto w-full' : ''
+          }`}
+        >
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
               <Calculator className="w-4 h-4" />
@@ -360,7 +373,7 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
               href={eplanUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:border-blue-300 hover:text-blue-700 rounded-xl transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2.5 h-10 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-200 hover:border-blue-300 hover:text-blue-700 rounded-xl transition-colors whitespace-nowrap"
               title="İBB E-Plan üzerinden kesin TAKS/KAKS değerlerini kontrol edin"
             >
               <span>E-Plan</span>
@@ -369,25 +382,33 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
             <button
               type="button"
               onClick={handleResetToDistrictBenchmark}
-              className="w-10 h-10 flex items-center justify-center text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors"
+              className="w-10 h-10 flex items-center justify-center text-slate-600 hover:text-slate-900 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors"
               title={`${benchmark.label} bölge referanslarına sıfırla`}
               aria-label="Bölge varsayılanına sıfırla"
             >
               <RotateCcw className="w-4 h-4" />
             </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-10 h-10 flex items-center justify-center text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-200 transition-colors"
-              aria-label="Kapat"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            {!embedded && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-10 h-10 flex items-center justify-center text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-200 transition-colors"
+                aria-label="Kapat"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
           </div>
         </div>
+      </div>
 
-        {/* Scrollable Content */}
-        <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain space-y-4 text-xs text-slate-700">
+      {/* Scrollable Content */}
+      <div className="flex-1 overflow-y-auto overscroll-contain">
+        <div
+          className={`p-4 sm:p-5 space-y-4 text-xs text-slate-700 ${
+            embedded ? 'max-w-3xl mx-auto w-full' : ''
+          }`}
+        >
           {/* Regional Calibration Context Line */}
           <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] space-y-1">
             <div className="flex items-center justify-between gap-2">
@@ -901,13 +922,19 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
             </div>
           </div>
         </div>
+      </div>
 
-        {/* Sticky Thumb-Zone Action Footer (Safe-area aware for iOS) */}
-        <div className="px-4 sm:px-5 pt-3 pb-[max(0.85rem,env(safe-area-inset-bottom))] bg-slate-50 border-t border-slate-200 grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2 shrink-0">
+      {/* Sticky Thumb-Zone Action Footer (Safe-area aware for iOS) */}
+      <div className="bg-white border-t border-slate-200 shrink-0">
+        <div
+          className={`px-4 sm:px-5 pt-3 pb-[max(0.85rem,env(safe-area-inset-bottom))] grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2 ${
+            embedded ? 'max-w-3xl mx-auto w-full' : ''
+          }`}
+        >
           <button
             type="button"
             onClick={handleCopyProposalSummary}
-            className="min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors whitespace-nowrap"
+            className="min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-slate-800 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors whitespace-nowrap"
           >
             {copiedSummary ? (
               <Check className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -918,13 +945,15 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
           </button>
 
           <div className="flex items-center gap-2 sm:ml-auto">
-            <button
-              type="button"
-              onClick={onClose}
-              className="hidden sm:inline-flex min-h-[44px] items-center justify-center px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors"
-            >
-              Kapat
-            </button>
+            {!embedded && onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="hidden sm:inline-flex min-h-[44px] items-center justify-center px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors"
+              >
+                Kapat
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSave}
@@ -935,6 +964,19 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
           </div>
         </div>
       </div>
+    </div>
+  );
+
+  if (embedded) {
+    return panelBody;
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-[1300] bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      {panelBody}
     </div>
   );
 };

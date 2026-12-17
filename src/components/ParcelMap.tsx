@@ -3,7 +3,6 @@ import L from 'leaflet';
 import {
   Crosshair,
   Maximize2,
-  Minimize2,
   Plus,
   Minus,
   MousePointerClick,
@@ -54,8 +53,7 @@ interface ParcelMapProps {
   onToggleFavorite?: (feature: ParcelFeature) => void;
   isFavorite?: boolean;
   isLoading?: boolean;
-  fullScreenMobile?: boolean;
-  onToggleFullScreenMobile?: () => void;
+  isVisible?: boolean;
 }
 
 const TILE_LAYERS: Record<
@@ -117,8 +115,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
   onToggleFavorite,
   isFavorite,
   isLoading,
-  fullScreenMobile,
-  onToggleFullScreenMobile,
+  isVisible = true,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -127,6 +124,8 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
   const savedLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const userLocationGroupRef = useRef<L.LayerGroup | null>(null);
   const clickMarkerRef = useRef<L.Marker | null>(null);
+  const needsRefitRef = useRef<boolean>(false);
+  const isVisibleRef = useRef<boolean>(isVisible);
 
   const [baseLayer, setBaseLayer] = useState<MapBaseLayer>('osm');
   const [showVertices, setShowVertices] = useState<boolean>(true);
@@ -135,9 +134,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
     lng: 28.9784,
   });
   const [currentZoom, setCurrentZoom] = useState<number>(13);
-  const [isBottomCardMinimized, setIsBottomCardMinimized] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
-  );
+  const [isBottomCardMinimized, setIsBottomCardMinimized] = useState<boolean>(false);
 
   // Keep event handler refs fresh inside Leaflet listeners
   const onMapCoordQueryRef = useRef(onMapCoordinateQuery);
@@ -150,12 +147,28 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
     mapClickModeRef.current = mapClickMode;
   }, [mapClickMode]);
 
-  // Auto-expand card when switching to fullscreen map on mobile, collapse in split mobile view
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      setIsBottomCardMinimized(!fullScreenMobile);
-    }
-  }, [fullScreenMobile]);
+    isVisibleRef.current = isVisible;
+    if (!isVisible) return;
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    const timer = setTimeout(() => {
+      map.invalidateSize();
+      if (needsRefitRef.current && activeParcel) {
+        try {
+          const tmp = L.geoJSON(activeParcel);
+          const b = tmp.getBounds();
+          if (b && b.isValid()) {
+            map.flyToBounds(b, { padding: [55, 55], maxZoom: 19, duration: 0.55 });
+          }
+        } catch {}
+        needsRefitRef.current = false;
+      }
+    }, 60);
+
+    return () => clearTimeout(timer);
+  }, [isVisible, activeParcel]);
 
   // Initialize Map safely (only once on mount)
   useEffect(() => {
@@ -439,7 +452,12 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
 
       const bounds = geoJsonLayer.getBounds();
       if (bounds && typeof bounds.isValid === 'function' && bounds.isValid()) {
-        map.flyToBounds(bounds, { padding: [55, 55], maxZoom: 19, duration: 0.7 });
+        if (isVisibleRef.current) {
+          map.flyToBounds(bounds, { padding: [55, 55], maxZoom: 19, duration: 0.7 });
+          needsRefitRef.current = false;
+        } else {
+          needsRefitRef.current = true;
+        }
       }
     } catch (renderErr) {
       console.warn('Parcel polygon render error caught:', renderErr);
@@ -530,11 +548,11 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
           ))}
         </div>
 
-        {/* Click-to-Query vs Pan Mode Toggle */}
+        {/* Click-to-Query vs Pan Mode Toggle (available on mobile & desktop) */}
         <button
           type="button"
           onClick={onToggleMapClickMode}
-          className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border shadow-xl backdrop-blur-md transition-colors whitespace-nowrap shrink-0 ${
+          className={`flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-xl border shadow-xl backdrop-blur-md transition-colors whitespace-nowrap shrink-0 ${
             mapClickMode
               ? 'bg-slate-900/90 border-sky-500/50 text-sky-300 hover:bg-slate-800'
               : 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:text-white'
@@ -542,20 +560,8 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
           title={mapClickMode ? 'Haritada dokunarak sorgulama açık' : 'Yalnızca harita kaydırma modu'}
         >
           {mapClickMode ? <MousePointerClick className="w-3.5 h-3.5" /> : <Hand className="w-3.5 h-3.5" />}
-          <span>{mapClickMode ? 'Dokun & Sorgula' : 'Gezinme Modu'}</span>
+          <span>{mapClickMode ? 'Dokun & Sorgula' : 'Gezinme'}</span>
         </button>
-
-        {/* Mobile Fullscreen toggle */}
-        {onToggleFullScreenMobile && (
-          <button
-            type="button"
-            onClick={onToggleFullScreenMobile}
-            className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 text-white text-xs font-semibold rounded-xl shadow-xl transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
-          >
-            {fullScreenMobile ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span>{fullScreenMobile ? 'Bölünmüş' : 'Tam Harita'}</span>
-          </button>
-        )}
       </div>
 
       {/* Right Map Action Controls (touch-friendly >= 40px targets) */}
@@ -654,7 +660,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
 
       {/* Collapsible Floating Active Parcel Bottom Info Card */}
       {activeParcel && (
-        <div className="absolute bottom-3 left-3 right-3 lg:left-4 lg:right-auto lg:max-w-md z-[500] pointer-events-auto">
+        <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 lg:left-4 lg:right-auto lg:max-w-md z-[500] pointer-events-auto">
           <div className="bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl p-3 shadow-2xl text-slate-900">
             <div className="flex items-center justify-between gap-2">
               <button

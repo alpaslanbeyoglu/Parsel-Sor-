@@ -14,6 +14,8 @@ import {
   MapPin,
   FileText,
   LocateFixed,
+  Map as MapIcon,
+  Bookmark,
 } from 'lucide-react';
 import type {
   AdminUnit,
@@ -81,12 +83,11 @@ function isWithinTurkeyBounds(lat: number, lng: number): boolean {
 }
 
 export function App() {
-  // Navigation & Modal State
-  const [activeTab, setActiveTab] = useState<'sorgu' | 'detay' | 'favoriler' | 'gecmis'>('sorgu');
-  const [fullScreenMobileMap, setFullScreenMobileMap] = useState<boolean>(false);
+  // Top-Tab Full-Screen Module Navigation State
+  const [activeModule, setActiveModule] = useState<'harita' | 'sorgu' | 'fizibilite' | 'detay' | 'kayitlar'>('harita');
+  const [savedSubTab, setSavedSubTab] = useState<'favorites' | 'history'>('favorites');
   const [inquiryMode, setInquiryMode] = useState<'idari' | 'koordinat'>('idari');
   const [showArchitectureModal, setShowArchitectureModal] = useState<boolean>(false);
-  const [showContractorModal, setShowContractorModal] = useState<boolean>(false);
 
   // Admin Hierarchy State
   const [iller, setIller] = useState<AdminUnit[]>([]);
@@ -389,6 +390,7 @@ export function App() {
       setLatInput(feature.properties.merkezEnlem.toFixed(6));
       setLngInput(feature.properties.merkezBoylam.toFixed(6));
       recordQueriedParcel(feature);
+      setActiveModule('harita');
       addToast(
         'success',
         'Parsel Çizildi',
@@ -402,7 +404,7 @@ export function App() {
   };
 
   const executeCoordinateQuery = useCallback(
-    async (lat: number, lng: number) => {
+    async (lat: number, lng: number, switchToMap = false) => {
       setIsLoading(true);
       try {
         const feature = await queryParcelByCoordinate(lat, lng);
@@ -412,6 +414,7 @@ export function App() {
         setAdaNo(feature.properties.adaNo);
         setParselNo(feature.properties.parselNo);
         recordQueriedParcel(feature);
+        if (switchToMap) setActiveModule('harita');
         addToast(
           'success',
           'Parsel Tespit Edildi',
@@ -434,7 +437,7 @@ export function App() {
       addToast('warning', 'Geçersiz Koordinat', 'Geçerli enlem ve boylam değeri girin.');
       return;
     }
-    await executeCoordinateQuery(lat, lng);
+    await executeCoordinateQuery(lat, lng, true);
   };
 
   const handleLatInputChange = (val: string) => {
@@ -462,6 +465,7 @@ export function App() {
       setLatInput(feature.properties.merkezEnlem.toFixed(6));
       setLngInput(feature.properties.merkezBoylam.toFixed(6));
       recordQueriedParcel(feature, false, preset.note);
+      setActiveModule('harita');
       addToast('success', 'Bölge Yüklendi', `${preset.label} · Ada ${preset.ada} / Parsel ${preset.parsel}`);
     } catch (err: any) {
       addToast('error', 'Yükleme Hatası', err.message);
@@ -533,467 +537,111 @@ export function App() {
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col bg-slate-900 text-slate-900 overflow-hidden font-sans">
-      {/* Clean 3-Zone Top Bar */}
-      <header className="flex items-center justify-between gap-6 px-4 sm:px-6 h-13 bg-slate-900 text-white border-b border-slate-800 shrink-0 z-30">
-        <div className="flex items-center gap-2.5 shrink-0">
-          <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
-            <Building2 className="w-4 h-4" />
+      {/* Compact Brand Header + Full-Width Top Module Tab Bar */}
+      <header className="bg-slate-900 text-white border-b border-slate-800 shrink-0 z-30">
+        {/* Top Brand & Context Row */}
+        <div className="flex items-center justify-between gap-2 px-3 sm:px-5 h-12 border-b border-slate-800/80">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+              <Building2 className="w-4 h-4" />
+            </div>
+            <h1 className="text-sm font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+              TKGM Parsel Pro
+            </h1>
           </div>
-          <h1 className="text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-            TKGM Parsel Pro
-          </h1>
-        </div>
 
-        <nav className="hidden lg:flex items-center gap-6 text-xs font-medium text-slate-300">
-          <button
-            type="button"
-            onClick={() => setActiveTab('sorgu')}
-            className={`transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'sorgu' ? 'text-white font-semibold underline underline-offset-8 decoration-sky-400 decoration-2' : 'hover:text-white'
-            }`}
-          >
-            Ada / Parsel
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('detay')}
-            className={`transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'detay' ? 'text-white font-semibold underline underline-offset-8 decoration-sky-400 decoration-2' : 'hover:text-white'
-            }`}
-          >
-            Zemin & Detay
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('favoriler')}
-            className={`transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'favoriler' ? 'text-white font-semibold underline underline-offset-8 decoration-sky-400 decoration-2' : 'hover:text-white'
-            }`}
-          >
-            Favoriler ({favoriteCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('gecmis')}
-            className={`transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'gecmis' ? 'text-white font-semibold underline underline-offset-8 decoration-sky-400 decoration-2' : 'hover:text-white'
-            }`}
-          >
-            Geçmiş ({savedParcels.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowArchitectureModal(true)}
-            className="text-slate-400 hover:text-white transition-colors whitespace-nowrap shrink-0"
-          >
-            Rehber
-          </button>
-        </nav>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {activeParcel ? (
+          <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+            {activeParcel && (
+              <button
+                type="button"
+                onClick={() => setActiveModule(activeModule === 'harita' ? 'detay' : 'harita')}
+                className="flex items-center gap-1.5 px-2.5 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700/80 text-[11px] font-mono tabular-nums text-slate-100 transition-colors max-w-[175px] sm:max-w-xs"
+                title="Aktif parsel özeti"
+              >
+                <span className="truncate font-semibold">
+                  {activeParcel.properties.adaNo}/{activeParcel.properties.parselNo}
+                </span>
+                <span className="text-slate-500 font-sans">·</span>
+                <span className="text-sky-400 shrink-0">{activeParcel.properties.alanFormatted}</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setShowContractorModal(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Calculator className="w-3.5 h-3.5" />
-              <span>İmar Simülatörü</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => locateUserAndQuery({ isInitial: false })}
+              onClick={() => {
+                setActiveModule('harita');
+                locateUserAndQuery({ isInitial: false });
+              }}
               disabled={isLocating}
-              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="h-8 px-2.5 flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              title="GPS Konumumu Bul"
+              aria-label="Konumumu Bul"
             >
-              <LocateFixed className="w-3.5 h-3.5" />
-              <span>{isLocating ? 'Konum Alınıyor...' : 'Konumumu Bul'}</span>
+              <LocateFixed className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">{isLocating ? 'Bulunuyor...' : 'Konumum'}</span>
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => setShowArchitectureModal(true)}
+              className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors shrink-0"
+              title="Kullanım Rehberi"
+              aria-label="Kullanım Rehberi"
+            >
+              <Info className="w-4 h-4" />
+            </button>
+          </div>
         </div>
+
+        {/* Top Module Tabs (5 Equal Full-Screen Modules) */}
+        <nav
+          aria-label="Ana Modüller"
+          className="grid grid-cols-5 max-w-5xl mx-auto w-full"
+        >
+          {(
+            [
+              { id: 'harita', label: 'Harita', icon: MapIcon },
+              { id: 'sorgu', label: 'Sorgu', icon: Search },
+              { id: 'fizibilite', label: 'Fizibilite', icon: Calculator },
+              { id: 'detay', label: 'Detay', icon: FileText },
+              { id: 'kayitlar', label: 'Kayıtlar', icon: Bookmark, count: savedParcels.length },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeModule === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveModule(tab.id)}
+                className={`relative min-h-[48px] sm:min-h-[44px] px-1 sm:px-3 py-1.5 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-colors whitespace-nowrap ${
+                  isActive
+                    ? 'text-white bg-slate-800/70 font-bold'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/30 font-medium'
+                }`}
+              >
+                <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-sky-400' : 'text-slate-400'}`} />
+                <span className="text-[11px] sm:text-xs leading-tight">
+                  {tab.label}
+                  {'count' in tab && tab.count > 0 ? (
+                    <span className="hidden sm:inline font-mono text-[11px] text-slate-400 ml-1">
+                      ({tab.count})
+                    </span>
+                  ) : null}
+                </span>
+                {isActive && (
+                  <span className="absolute bottom-0 left-2 right-2 h-0.5 bg-sky-400 rounded-full" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
-      {/* Main Workspace */}
-      <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden relative">
-        {/* Sidebar (Left on Desktop, Bottom Panel on Mobile) */}
-        <aside
-          className={`bg-slate-50 border-slate-200 flex flex-col min-h-0 shrink-0 order-2 lg:order-1 transition-all duration-200 ${
-            fullScreenMobileMap
-              ? 'hidden lg:flex lg:w-[450px] xl:w-[475px] lg:border-r'
-              : 'flex w-full lg:w-[450px] xl:w-[475px] h-[52vh] lg:h-full border-t lg:border-t-0 lg:border-r'
-          }`}
-        >
-          {/* Tab Switcher */}
-          <div className="p-2.5 bg-white border-b border-slate-200 shrink-0">
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setActiveTab('sorgu')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors whitespace-nowrap ${
-                  activeTab === 'sorgu' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Search className="w-3.5 h-3.5 text-blue-600" />
-                <span>Sorgu</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('detay')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors whitespace-nowrap ${
-                  activeTab === 'detay' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <FileText className="w-3.5 h-3.5 text-amber-600" />
-                <span>Detay</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('favoriler')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors whitespace-nowrap ${
-                  activeTab === 'favoriler' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Star className="w-3.5 h-3.5 text-amber-500" />
-                <span>Favori ({favoriteCount})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('gecmis')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors whitespace-nowrap ${
-                  activeTab === 'gecmis' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <History className="w-3.5 h-3.5 text-slate-500" />
-                <span>Geçmiş ({savedParcels.length})</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Sidebar Scroll Area */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-4">
-            {/* TAB 1: SORGULAMA */}
-            {activeTab === 'sorgu' && (
-              <>
-                <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3.5 shadow-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-xs font-bold text-slate-900">Ada / Parsel Sorgulama</h2>
-                    <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
-                      <button
-                        type="button"
-                        onClick={() => setInquiryMode('idari')}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                          inquiryMode === 'idari' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-600'
-                        }`}
-                      >
-                        İdari
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setInquiryMode('koordinat')}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                          inquiryMode === 'koordinat' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-600'
-                        }`}
-                      >
-                        Koordinat
-                      </button>
-                    </div>
-                  </div>
-
-                  {inquiryMode === 'idari' ? (
-                    <form onSubmit={handleAdministrativeSubmit} className="space-y-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Bölge / İl
-                        </label>
-                        <select
-                          value={selectedIlId}
-                          onChange={(e) => {
-                            const id = Number(e.target.value);
-                            setSelectedIlId(id);
-                            const found = iller.find((x) => x.id === id);
-                            if (found) setFlyToCenter({ lat: found.lat, lng: found.lng, zoom: found.zoom || 12 });
-                          }}
-                          className="w-full min-h-[42px] px-3 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
-                        >
-                          {iller.map((il) => (
-                            <option key={il.id} value={il.id}>
-                              {il.text}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">İlçe</label>
-                          <select
-                            value={selectedIlceId}
-                            onChange={(e) => {
-                              const id = Number(e.target.value);
-                              setSelectedIlceId(id);
-                              const f = ilceler.find((x) => x.id === id);
-                              if (f) setFlyToCenter({ lat: f.lat, lng: f.lng, zoom: f.zoom || 13 });
-                            }}
-                            className="w-full min-h-[42px] px-2.5 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
-                          >
-                            {ilceler.map((ilce) => (
-                              <option key={ilce.id} value={ilce.id}>
-                                {ilce.text}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Mahalle</label>
-                          <select
-                            value={selectedMahalleId}
-                            onChange={(e) => {
-                              const id = Number(e.target.value);
-                              setSelectedMahalleId(id);
-                              const f = mahalleler.find((x) => x.id === id);
-                              if (f) setFlyToCenter({ lat: f.lat, lng: f.lng, zoom: f.zoom || 15 });
-                            }}
-                            className="w-full min-h-[42px] px-2.5 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
-                          >
-                            {mahalleler.map((m) => (
-                              <option key={m.id} value={m.id}>
-                                {m.text}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Ada No</label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={adaNo}
-                            onChange={(e) => setAdaNo(e.target.value)}
-                            placeholder="89"
-                            className="w-full min-h-[42px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
-                            required
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Parsel No</label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={parselNo}
-                            onChange={(e) => setParselNo(e.target.value)}
-                            placeholder="3"
-                            className="w-full min-h-[42px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
-                            required
-                          />
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 pt-1">
-                        <button
-                          type="submit"
-                          disabled={isLoading}
-                          className="flex-1 min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap"
-                        >
-                          <Search className="w-3.5 h-3.5" />
-                          <span>{isLoading ? 'Sorgulanıyor...' : 'Parseli Sorgula'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => locateUserAndQuery({ isInitial: false })}
-                          disabled={isLocating}
-                          className="min-h-[44px] px-3 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap"
-                          title="GPS Konumumdaki Parseli Bul"
-                        >
-                          <LocateFixed className="w-4 h-4 text-blue-600" />
-                          <span className="hidden sm:inline">Konumum</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAdaNo('89');
-                            setParselNo('3');
-                          }}
-                          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors shrink-0"
-                          title="Formu Sıfırla"
-                          aria-label="Formu Sıfırla"
-                        >
-                          <RotateCcw className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </form>
-                  ) : (
-                    <form onSubmit={handleCoordinateSubmit} className="space-y-3">
-                      <div className="grid grid-cols-2 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Enlem (Lat)</label>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={latInput}
-                            onChange={(e) => handleLatInputChange(e.target.value)}
-                            placeholder="41.009200"
-                            className="w-full min-h-[42px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
-                            required
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1">Boylam (Lng)</label>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={lngInput}
-                            onChange={(e) => setLngInput(e.target.value)}
-                            placeholder="28.948100"
-                            className="w-full min-h-[42px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
-                            required
-                          />
-                        </div>
-                      </div>
-                      <p className="text-[11px] text-slate-500">
-                        İpucu: Google Haritalar&apos;dan kopyalanan &quot;41.0092, 28.9481&quot; metnini doğrudan Enlem kutusuna yapıştırabilirsiniz.
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="submit"
-                          disabled={isLoading}
-                          className="flex-1 min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap"
-                        >
-                          <MapPin className="w-3.5 h-3.5" />
-                          <span>{isLoading ? 'Aranıyor...' : 'Koordinattan Bul'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => locateUserAndQuery({ isInitial: false })}
-                          disabled={isLocating}
-                          className="min-h-[44px] flex items-center justify-center gap-1.5 py-2.5 px-3.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap shrink-0"
-                        >
-                          <LocateFixed className="w-4 h-4 text-blue-600" />
-                          <span>GPS Al</span>
-                        </button>
-                      </div>
-                    </form>
-                  )}
-
-                  {/* Quick Regional Presets */}
-                  <div className="pt-2.5 border-t border-slate-100">
-                    <span className="text-xs font-semibold text-slate-600 block mb-2">
-                      Hızlı İstanbul Bölgeleri
-                    </span>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {ISTANBUL_CONTRACTOR_PRESETS.map((preset) => (
-                        <button
-                          key={`${preset.mahalleId}-${preset.ada}-${preset.parsel}`}
-                          type="button"
-                          onClick={() => handlePresetClick(preset)}
-                          className="text-left px-2.5 py-2 text-[11px] bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 rounded-xl transition-colors truncate"
-                        >
-                          <span className="font-semibold text-slate-800 block truncate">{preset.label}</span>
-                          <span className="font-mono tabular-nums text-[10px] text-blue-600">
-                            Ada {preset.ada} / Parsel {preset.parsel}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {activeParcel && (
-                  <ParcelDetailsPanel
-                    parcel={activeParcel}
-                    isFavorite={Boolean(currentSavedItem?.isFavorite)}
-                    customNote={currentSavedItem?.customNote || ''}
-                    contractorParams={currentSavedItem?.contractorParams}
-                    onToggleFavorite={handleToggleFavorite}
-                    onUpdateNote={handleUpdateNote}
-                    onOpenContractorModal={() => setShowContractorModal(true)}
-                    onNotify={addToast}
-                  />
-                )}
-              </>
-            )}
-
-            {/* TAB 2: DETAY & ZEMİN */}
-            {activeTab === 'detay' && (
-              <div className="space-y-4">
-                <ParcelDetailsPanel
-                  parcel={activeParcel}
-                  isFavorite={Boolean(currentSavedItem?.isFavorite)}
-                  customNote={currentSavedItem?.customNote || ''}
-                  contractorParams={currentSavedItem?.contractorParams}
-                  onToggleFavorite={handleToggleFavorite}
-                  onUpdateNote={handleUpdateNote}
-                  onOpenContractorModal={() => setShowContractorModal(true)}
-                  onNotify={addToast}
-                />
-              </div>
-            )}
-
-            {/* TAB 3: FAVORİLER */}
-            {activeTab === 'favoriler' && (
-              <div className="space-y-3">
-                <SavedParcelsList
-                  mode="favorites"
-                  items={savedParcels}
-                  activeParcelId={activeParcel?.properties.id}
-                  onSelectParcel={(feat) => {
-                    setActiveParcel(feat);
-                    setFlyToCenter({
-                      lat: feat.properties.merkezEnlem,
-                      lng: feat.properties.merkezBoylam,
-                      zoom: 18,
-                    });
-                  }}
-                  onToggleFavorite={handleToggleFavorite}
-                  onDeleteItem={handleDeleteItem}
-                  onClearHistory={handleClearHistory}
-                  onSwitchToInquiry={() => setActiveTab('sorgu')}
-                  onOpenContractorModalForParcel={(feat) => {
-                    setActiveParcel(feat);
-                    setShowContractorModal(true);
-                  }}
-                />
-              </div>
-            )}
-
-            {/* TAB 4: GEÇMİŞ */}
-            {activeTab === 'gecmis' && (
-              <div className="space-y-3">
-                <SavedParcelsList
-                  mode="history"
-                  items={savedParcels}
-                  activeParcelId={activeParcel?.properties.id}
-                  onSelectParcel={(feat) => {
-                    setActiveParcel(feat);
-                    setFlyToCenter({
-                      lat: feat.properties.merkezEnlem,
-                      lng: feat.properties.merkezBoylam,
-                      zoom: 18,
-                    });
-                  }}
-                  onToggleFavorite={handleToggleFavorite}
-                  onDeleteItem={handleDeleteItem}
-                  onClearHistory={handleClearHistory}
-                  onSwitchToInquiry={() => setActiveTab('sorgu')}
-                  onOpenContractorModalForParcel={(feat) => {
-                    setActiveParcel(feat);
-                    setShowContractorModal(true);
-                  }}
-                />
-              </div>
-            )}
-          </div>
-        </aside>
-
-        {/* Functional GIS Map Viewport */}
-        <main
-          className={`flex-1 w-full min-h-0 relative order-1 lg:order-2 flex flex-col ${
-            fullScreenMobileMap ? 'h-full' : 'h-[48vh] lg:h-full'
-          }`}
+      {/* Full-Screen Module Viewport */}
+      <main className="flex-1 w-full min-h-0 relative overflow-hidden bg-slate-50">
+        {/* MODULE 1: HARİTA (Always mounted for instant Leaflet state & tile retention) */}
+        <section
+          aria-label="Tam Ekran Harita"
+          className={activeModule === 'harita' ? 'h-full w-full flex flex-col' : 'hidden'}
         >
           <ParcelMap
             activeParcel={activeParcel}
@@ -1014,7 +662,7 @@ export function App() {
                 return next;
               });
             }}
-            onMapCoordinateQuery={executeCoordinateQuery}
+            onMapCoordinateQuery={(lat, lng) => executeCoordinateQuery(lat, lng, false)}
             onSelectSavedParcel={(feat) => {
               setActiveParcel(feat);
               setFlyToCenter({
@@ -1027,26 +675,414 @@ export function App() {
             userLocation={userLocation}
             isLocating={isLocating}
             onLocateUser={() => locateUserAndQuery({ isInitial: false })}
-            onOpenContractorModal={() => setShowContractorModal(true)}
-            onOpenDetails={() => setActiveTab('detay')}
+            onOpenContractorModal={() => setActiveModule('fizibilite')}
+            onOpenDetails={() => setActiveModule('detay')}
             onToggleFavorite={handleToggleFavorite}
             isFavorite={Boolean(currentSavedItem?.isFavorite)}
             isLoading={isLoading}
-            fullScreenMobile={fullScreenMobileMap}
-            onToggleFullScreenMobile={() => setFullScreenMobileMap((v) => !v)}
+            isVisible={activeModule === 'harita'}
           />
-        </main>
-      </div>
+        </section>
 
-      {/* Contractor Calculator Modal */}
-      {showContractorModal && activeParcel && (
-        <ContractorCalculatorModal
-          parcel={activeParcel}
-          initialParams={currentSavedItem?.contractorParams}
-          onClose={() => setShowContractorModal(false)}
-          onSaveParams={handleSaveContractorParams}
-        />
-      )}
+        {/* MODULE 2: SORGU (Full-Screen Ada/Parsel & Koordinat Inquiry) */}
+        {activeModule === 'sorgu' && (
+          <section
+            aria-label="Parsel Sorgulama"
+            className="h-full w-full overflow-y-auto overscroll-contain bg-slate-50 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+          >
+            <div className="max-w-2xl mx-auto p-4 sm:p-6 space-y-4">
+              {activeParcel && (
+                <div className="p-3.5 bg-slate-900 text-white rounded-2xl flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-sky-400 font-semibold truncate">
+                      Aktif Parsel · {activeParcel.properties.ilceAd} / {activeParcel.properties.mahalleAd}
+                    </div>
+                    <div className="text-sm font-bold font-mono tabular-nums truncate">
+                      Ada {activeParcel.properties.adaNo} / Parsel {activeParcel.properties.parselNo} ·{' '}
+                      {activeParcel.properties.alanFormatted}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule('harita')}
+                      className="min-h-[38px] px-3 text-xs font-semibold bg-white/10 hover:bg-white/20 text-white rounded-xl transition-colors whitespace-nowrap"
+                    >
+                      Harita
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule('fizibilite')}
+                      className="min-h-[38px] px-3 text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white rounded-xl transition-colors whitespace-nowrap"
+                    >
+                      Fizibilite
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-slate-900">Ada / Parsel Sorgulama</h2>
+                  <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setInquiryMode('idari')}
+                      className={`min-h-[34px] px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                        inquiryMode === 'idari' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-600'
+                      }`}
+                    >
+                      İdari
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInquiryMode('koordinat')}
+                      className={`min-h-[34px] px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                        inquiryMode === 'koordinat' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-600'
+                      }`}
+                    >
+                      Koordinat
+                    </button>
+                  </div>
+                </div>
+
+                {inquiryMode === 'idari' ? (
+                  <form onSubmit={handleAdministrativeSubmit} className="space-y-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Bölge / İl
+                      </label>
+                      <select
+                        value={selectedIlId}
+                        onChange={(e) => {
+                          const id = Number(e.target.value);
+                          setSelectedIlId(id);
+                          const found = iller.find((x) => x.id === id);
+                          if (found) setFlyToCenter({ lat: found.lat, lng: found.lng, zoom: found.zoom || 12 });
+                        }}
+                        className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                      >
+                        {iller.map((il) => (
+                          <option key={il.id} value={il.id}>
+                            {il.text}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">İlçe</label>
+                        <select
+                          value={selectedIlceId}
+                          onChange={(e) => {
+                            const id = Number(e.target.value);
+                            setSelectedIlceId(id);
+                            const f = ilceler.find((x) => x.id === id);
+                            if (f) setFlyToCenter({ lat: f.lat, lng: f.lng, zoom: f.zoom || 13 });
+                          }}
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                        >
+                          {ilceler.map((ilce) => (
+                            <option key={ilce.id} value={ilce.id}>
+                              {ilce.text}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Mahalle</label>
+                        <select
+                          value={selectedMahalleId}
+                          onChange={(e) => {
+                            const id = Number(e.target.value);
+                            setSelectedMahalleId(id);
+                            const f = mahalleler.find((x) => x.id === id);
+                            if (f) setFlyToCenter({ lat: f.lat, lng: f.lng, zoom: f.zoom || 15 });
+                          }}
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                        >
+                          {mahalleler.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.text}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Ada No</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={adaNo}
+                          onChange={(e) => setAdaNo(e.target.value)}
+                          placeholder="89"
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Parsel No</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={parselNo}
+                          onChange={(e) => setParselNo(e.target.value)}
+                          placeholder="3"
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="submit"
+                        disabled={isLoading}
+                        className="flex-1 min-h-[46px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap"
+                      >
+                        <Search className="w-4 h-4" />
+                        <span>{isLoading ? 'Sorgulanıyor...' : 'Parseli Sorgula & Haritada Göster'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveModule('harita');
+                          locateUserAndQuery({ isInitial: false });
+                        }}
+                        disabled={isLocating}
+                        className="min-h-[46px] px-3.5 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap"
+                        title="GPS Konumumdaki Parseli Bul"
+                      >
+                        <LocateFixed className="w-4 h-4 text-blue-600" />
+                        <span className="hidden sm:inline">Konumum</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdaNo('89');
+                          setParselNo('3');
+                        }}
+                        className="min-w-[46px] min-h-[46px] flex items-center justify-center text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors shrink-0"
+                        title="Formu Sıfırla"
+                        aria-label="Formu Sıfırla"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <form onSubmit={handleCoordinateSubmit} className="space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Enlem (Lat)</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={latInput}
+                          onChange={(e) => handleLatInputChange(e.target.value)}
+                          placeholder="41.009200"
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Boylam (Lng)</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={lngInput}
+                          onChange={(e) => setLngInput(e.target.value)}
+                          placeholder="28.948100"
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      İpucu: Google Haritalar&apos;dan kopyalanan &quot;41.0092, 28.9481&quot; metnini doğrudan Enlem kutusuna yapıştırabilirsiniz.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={isLoading}
+                        className="flex-1 min-h-[46px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap"
+                      >
+                        <MapPin className="w-4 h-4" />
+                        <span>{isLoading ? 'Aranıyor...' : 'Koordinattan Bul'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveModule('harita');
+                          locateUserAndQuery({ isInitial: false });
+                        }}
+                        disabled={isLocating}
+                        className="min-h-[46px] flex items-center justify-center gap-1.5 py-2.5 px-4 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <LocateFixed className="w-4 h-4 text-blue-600" />
+                        <span>GPS Al</span>
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* Quick Regional Presets */}
+                <div className="pt-3 border-t border-slate-100">
+                  <span className="text-xs font-semibold text-slate-600 block mb-2.5">
+                    Hızlı İstanbul Bölgeleri
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {ISTANBUL_CONTRACTOR_PRESETS.map((preset) => (
+                      <button
+                        key={`${preset.mahalleId}-${preset.ada}-${preset.parsel}`}
+                        type="button"
+                        onClick={() => handlePresetClick(preset)}
+                        className="min-h-[48px] text-left px-3 py-2.5 text-xs bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 rounded-xl transition-colors truncate"
+                      >
+                        <span className="font-semibold text-slate-800 block truncate">{preset.label}</span>
+                        <span className="font-mono tabular-nums text-[11px] text-blue-600">
+                          Ada {preset.ada} / Parsel {preset.parsel}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* MODULE 3: FİZİBİLİTE (Full-Screen Urban Renewal & Proposal Calculator) */}
+        {activeModule === 'fizibilite' && (
+          <section aria-label="Kentsel Dönüşüm Fizibilitesi" className="h-full w-full flex flex-col">
+            {activeParcel ? (
+              <ContractorCalculatorModal
+                key={activeParcel.properties.id}
+                parcel={activeParcel}
+                initialParams={currentSavedItem?.contractorParams}
+                onSaveParams={handleSaveContractorParams}
+                embedded
+              />
+            ) : (
+              <div className="h-full flex items-center justify-center p-6">
+                <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-6 text-center space-y-4 shadow-xs">
+                  <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
+                    <Calculator className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">Fizibilite İçin Parsel Seçin</h2>
+                    <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                      Kentsel dönüşüm maliyet, kat karşılığı ve teklif fiyatını hesaplamak için önce haritadan bir parsele dokunun veya Ada/Parsel sorgusu yapın.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule('harita')}
+                      className="min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
+                    >
+                      Haritadan Seç
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveModule('sorgu')}
+                      className="min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors"
+                    >
+                      Ada/Parsel Sorgula
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* MODULE 4: DETAY & ZEMİN (Full-Screen Geotechnical & Cadastral Details) */}
+        {activeModule === 'detay' && (
+          <section
+            aria-label="Parsel Detay ve Zemin Analizi"
+            className="h-full w-full overflow-y-auto overscroll-contain bg-slate-50 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+          >
+            <div className="max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
+              <ParcelDetailsPanel
+                parcel={activeParcel}
+                isFavorite={Boolean(currentSavedItem?.isFavorite)}
+                customNote={currentSavedItem?.customNote || ''}
+                contractorParams={currentSavedItem?.contractorParams}
+                onToggleFavorite={handleToggleFavorite}
+                onUpdateNote={handleUpdateNote}
+                onOpenContractorModal={() => setActiveModule('fizibilite')}
+                onNotify={addToast}
+              />
+            </div>
+          </section>
+        )}
+
+        {/* MODULE 5: KAYITLAR (Full-Screen Favoriler & Geçmiş) */}
+        {activeModule === 'kayitlar' && (
+          <section
+            aria-label="Kayıtlı Parseller ve Geçmiş"
+            className="h-full w-full overflow-y-auto overscroll-contain bg-slate-50 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+          >
+            <div className="max-w-3xl mx-auto p-4 sm:p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-1.5 p-1 bg-white border border-slate-200 rounded-2xl shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => setSavedSubTab('favorites')}
+                  className={`min-h-[42px] flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl transition-colors ${
+                    savedSubTab === 'favorites'
+                      ? 'bg-slate-900 text-white font-bold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Star className={`w-3.5 h-3.5 ${savedSubTab === 'favorites' ? 'text-amber-400' : 'text-amber-500'}`} />
+                  <span>Favoriler ({favoriteCount})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSavedSubTab('history')}
+                  className={`min-h-[42px] flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl transition-colors ${
+                    savedSubTab === 'history'
+                      ? 'bg-slate-900 text-white font-bold'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Geçmiş ({savedParcels.length})</span>
+                </button>
+              </div>
+
+              <SavedParcelsList
+                mode={savedSubTab}
+                items={savedParcels}
+                activeParcelId={activeParcel?.properties.id}
+                onSelectParcel={(feat) => {
+                  setActiveParcel(feat);
+                  setFlyToCenter({
+                    lat: feat.properties.merkezEnlem,
+                    lng: feat.properties.merkezBoylam,
+                    zoom: 18,
+                  });
+                  setActiveModule('harita');
+                }}
+                onToggleFavorite={handleToggleFavorite}
+                onDeleteItem={handleDeleteItem}
+                onClearHistory={handleClearHistory}
+                onSwitchToInquiry={() => setActiveModule('sorgu')}
+                onOpenContractorModalForParcel={(feat) => {
+                  setActiveParcel(feat);
+                  setActiveModule('fizibilite');
+                }}
+              />
+            </div>
+          </section>
+        )}
+      </main>
 
       {/* Toast Notifications */}
       <div className="fixed bottom-4 right-4 z-[1500] flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0">
