@@ -85,7 +85,7 @@ export const SavedParcelsList: React.FC<SavedParcelsListProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="İlçe, mahalle, ada/parsel ara..."
-            className="w-full pl-8 pr-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+            className="w-full min-h-[42px] pl-8 pr-3 py-2 text-[16px] sm:text-xs bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
           />
         </div>
 
@@ -104,7 +104,7 @@ export const SavedParcelsList: React.FC<SavedParcelsListProps> = ({
             a.click();
             URL.revokeObjectURL(url);
           }}
-          className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl transition-colors whitespace-nowrap shrink-0"
+          className="min-h-[42px] flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl transition-colors whitespace-nowrap shrink-0"
           title="Toplu GeoJSON İndir"
         >
           <FolderDown className="w-3.5 h-3.5 text-blue-600" />
@@ -115,7 +115,7 @@ export const SavedParcelsList: React.FC<SavedParcelsListProps> = ({
           <button
             type="button"
             onClick={onClearHistory}
-            className="px-2.5 py-2 text-xs font-medium text-red-600 bg-white border border-slate-200 hover:bg-red-50 rounded-xl transition-colors whitespace-nowrap shrink-0"
+            className="min-h-[42px] px-2.5 py-2 text-xs font-medium text-red-600 bg-white border border-slate-200 hover:bg-red-50 rounded-xl transition-colors whitespace-nowrap shrink-0"
           >
             Temizle
           </button>
@@ -207,12 +207,18 @@ export const SavedParcelsList: React.FC<SavedParcelsListProps> = ({
               )}
 
               {item.contractorParams && (
-                <div className="mt-2 pt-2 border-t border-slate-100 flex items-center gap-3 text-[11px] text-emerald-700 font-medium">
-                  <span>Emsal: {item.contractorParams.emsal}</span>
-                  <span>·</span>
-                  <span>Kat: {item.contractorParams.katAdeti}</span>
-                  <span>·</span>
-                  <span className="font-mono">~{Math.round((p.alan * item.contractorParams.emsal) / item.contractorParams.ortalamaDaireM2)} Daire</span>
+                <div className="mt-2 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-[11px] text-emerald-700 font-medium font-mono tabular-nums">
+                  <span>KAKS {item.contractorParams.emsal}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {item.contractorParams.teklifTipi === 'taahhut_fark'
+                      ? `Teklif +%${item.contractorParams.hedefKarOrani ?? 25} Kâr`
+                      : `%${item.contractorParams.malSahibiOran ?? 50} Malik`}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    ~{Math.max(1, Math.floor((p.alan * item.contractorParams.emsal * (1 + ((item.contractorParams.emsalHariciOran ?? 28) * 0.55) / 100)) / item.contractorParams.ortalamaDaireM2))} Daire
+                  </span>
                 </div>
               )}
 

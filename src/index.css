@@ -85,6 +85,45 @@
   gap: 6px;
 }
 
+/* Browser GPS user location marker */
+.tkgm-user-gps-marker {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tkgm-user-gps-halo {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: rgba(37, 99, 235, 0.28);
+  animation: gps-halo-pulse 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.tkgm-user-gps-dot {
+  position: relative;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: #2563eb;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.45);
+}
+
+@keyframes gps-halo-pulse {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(2.3);
+    opacity: 0;
+  }
+}
+
 /* Animated click pulse marker on map */
 @keyframes map-ripple {
   0% {
@@ -104,4 +143,11 @@
   background: rgba(56, 189, 248, 0.45);
   border: 2px solid #38bdf8;
   animation: map-ripple 1.2s cubic-bezier(0, 0.2, 0.8, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tkgm-user-gps-halo,
+  .map-click-ripple {
+    animation: none;
+  }
 }

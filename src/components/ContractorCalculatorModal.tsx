@@ -1,6 +1,31 @@
-import React, { useState } from 'react';
-import { X, Calculator, Building2, Coins, TrendingUp, ShieldCheck } from 'lucide-react';
-import type { ParcelFeature, ContractorParams } from '../types/parcel';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  X,
+  Calculator,
+  Building2,
+  Coins,
+  TrendingUp,
+  Copy,
+  Check,
+  RotateCcw,
+  ExternalLink,
+  AlertTriangle,
+  CheckCircle2,
+  SlidersHorizontal,
+} from 'lucide-react';
+import type {
+  ParcelFeature,
+  ContractorParams,
+  BuildQualityTier,
+  ProposalMode,
+} from '../types/parcel';
+import {
+  BUILD_QUALITY_TIERS,
+  estimateExistingBuilding,
+  getBuildTierCost,
+  getDistrictBenchmark,
+  getGroundRiskAdjustment,
+} from '../data/districtBenchmarks';
 
 interface ContractorCalculatorModalProps {
   parcel: ParcelFeature;
@@ -16,32 +41,265 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
   onSaveParams,
 }) => {
   const p = parcel.properties;
+  const arsaAlani = Math.max(1, Number(p.alan) || 0);
 
-  const [emsal, setEmsal] = useState<number>(initialParams?.emsal ?? 2.07);
-  const [taks, setTaks] = useState<number>(initialParams?.taks ?? 0.30);
-  const [katAdeti, setKatAdeti] = useState<number>(initialParams?.katAdeti ?? 6);
-  const [ortalamaDaireM2, setOrtalamaDaireM2] = useState<number>(initialParams?.ortalamaDaireM2 ?? 110);
-  const [insaatBirimMaliyetTL, setInsaatBirimMaliyetTL] = useState<number>(
-    initialParams?.insaatBirimMaliyetTL ?? 24000
+  const benchmark = useMemo(() => getDistrictBenchmark(p.ilceAd), [p.ilceAd]);
+  const existingGuess = useMemo(
+    () => estimateExistingBuilding(arsaAlani, p.nitelik, benchmark),
+    [arsaAlani, p.nitelik, benchmark]
   );
-  const [ortalamaSatisM2TL, setOrtalamaSatisM2TL] = useState<number>(
-    initialParams?.ortalamaSatisM2TL ?? 65000
+  const groundAdj = useMemo(
+    () => getGroundRiskAdjustment(p.jeoteknik?.zeminSinifi),
+    [p.jeoteknik?.zeminSinifi]
   );
-  const [malSahibiOran, setMalSahibiOran] = useState<number>(50); // %50 kat karşılığı
 
-  // Calculations
-  const arsaAlani = p.alan;
+  // Proposal mode: Kat Karşılığı vs Maliyet + Kâr Teklif Fiyatı
+  const [teklifTipi, setTeklifTipi] = useState<ProposalMode>(
+    initialParams?.teklifTipi ?? (existingGuess.isEmptyLand ? 'kat_karsiligi' : 'kat_karsiligi')
+  );
+  const [activeInputSection, setActiveInputSection] = useState<'yapi' | 'finans'>('yapi');
+
+  // Building & İmar inputs (seeded from real district benchmark + TKGM nitelik!)
+  const [emsalText, setEmsalText] = useState<string>(String(initialParams?.emsal ?? benchmark.emsal));
+  const [taksText, setTaksText] = useState<string>(String(initialParams?.taks ?? benchmark.taks));
+  const [katText, setKatText] = useState<string>(String(initialParams?.katAdeti ?? benchmark.katAdeti));
+  const [emsalHariciText, setEmsalHariciText] = useState<string>(
+    String(initialParams?.emsalHariciOran ?? 28)
+  );
+  const [bodrumKatSayisi, setBodrumKatSayisi] = useState<number>(initialParams?.bodrumKatSayisi ?? 1);
+  const [daireM2Text, setDaireM2Text] = useState<string>(
+    String(initialParams?.ortalamaDaireM2 ?? 100)
+  );
+  const [zeminKatTicari, setZeminKatTicari] = useState<boolean>(
+    initialParams?.zeminKatTicari ?? existingGuess.hasCommercialHint
+  );
+
+  // Existing Building (Kentsel Dönüşüm) inputs
+  const [mevcutDaireText, setMevcutDaireText] = useState<string>(
+    String(initialParams?.mevcutDaireSayisi ?? existingGuess.existingUnits)
+  );
+  const [mevcutDaireM2Text, setMevcutDaireM2Text] = useState<string>(
+    String(initialParams?.mevcutDaireM2 ?? existingGuess.existingUnitM2)
+  );
+
+  // Cost, Market & Proposal Pricing inputs
+  const [yapiSinifi, setYapiSinifi] = useState<BuildQualityTier>(
+    initialParams?.yapiSinifi ?? benchmark.yapiSinifi
+  );
+  const [maliyetText, setMaliyetText] = useState<string>(
+    String(initialParams?.insaatBirimMaliyetTL ?? getBuildTierCost(benchmark.yapiSinifi))
+  );
+  const [satisText, setSatisText] = useState<string>(
+    String(initialParams?.ortalamaSatisM2TL ?? benchmark.satisM2TL)
+  );
+  const [malSahibiOran, setMalSahibiOran] = useState<number>(
+    initialParams?.malSahibiOran ?? benchmark.malSahibiOran
+  );
+  const [hedefKarOrani, setHedefKarOrani] = useState<number>(initialParams?.hedefKarOrani ?? 25);
+  const [insaatSuresiText, setInsaatSuresiText] = useState<string>(
+    String(initialParams?.insaatSuresiAy ?? 18)
+  );
+  const [kiraYardimiText, setKiraYardimiText] = useState<string>(
+    String(initialParams?.aylikKiraYardimiTL ?? (existingGuess.isEmptyLand ? 0 : benchmark.aylikKiraTL))
+  );
+
+  const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
+
+  // Close on Escape
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  const handleResetToDistrictBenchmark = () => {
+    setEmsalText(String(benchmark.emsal));
+    setTaksText(String(benchmark.taks));
+    setKatText(String(benchmark.katAdeti));
+    setEmsalHariciText('28');
+    setBodrumKatSayisi(1);
+    setDaireM2Text('100');
+    setZeminKatTicari(existingGuess.hasCommercialHint);
+    setMevcutDaireText(String(existingGuess.existingUnits));
+    setMevcutDaireM2Text(String(existingGuess.existingUnitM2));
+    setYapiSinifi(benchmark.yapiSinifi);
+    setMaliyetText(String(getBuildTierCost(benchmark.yapiSinifi)));
+    setSatisText(String(benchmark.satisM2TL));
+    setMalSahibiOran(benchmark.malSahibiOran);
+    setHedefKarOrani(25);
+    setInsaatSuresiText('18');
+    setKiraYardimiText(String(existingGuess.isEmptyLand ? 0 : benchmark.aylikKiraTL));
+  };
+
+  const handleTierSelect = (tier: BuildQualityTier) => {
+    setYapiSinifi(tier);
+    setMaliyetText(String(getBuildTierCost(tier)));
+  };
+
+  // Parsed safe numeric values
+  const emsal = Math.max(0.1, parseFloat(emsalText) || 0);
+  const taks = Math.min(1, Math.max(0.1, parseFloat(taksText) || 0));
+  const katAdeti = Math.max(1, parseInt(katText, 10) || 1);
+  const emsalHariciOran = Math.min(30, Math.max(0, parseFloat(emsalHariciText) || 0));
+  const ortalamaDaireM2 = Math.max(35, parseInt(daireM2Text, 10) || 35);
+  const mevcutDaireSayisi = Math.max(0, parseInt(mevcutDaireText, 10) || 0);
+  const mevcutDaireM2 = Math.max(25, parseInt(mevcutDaireM2Text, 10) || 25);
+  const insaatBirimMaliyetTL = Math.max(0, parseFloat(maliyetText) || 0);
+  const ortalamaSatisM2TL = Math.max(0, parseFloat(satisText) || 0);
+  const insaatSuresiAy = Math.max(6, parseInt(insaatSuresiText, 10) || 6);
+  const aylikKiraYardimiTL = Math.max(0, parseFloat(kiraYardimiText) || 0);
+
+  // ==========================================================
+  // REALISTIC TURKISH ARCHITECTURAL & FEASIBILITY CALCULATIONS
+  // ==========================================================
   const tabanAlani = Math.round(arsaAlani * taks * 100) / 100;
-  const toplamInsaatAlani = Math.round(arsaAlani * emsal * 100) / 100;
-  const tahminiDaireSayisi = Math.max(1, Math.floor(toplamInsaatAlani / ortalamaDaireM2));
-  const toplamMaliyetTL = Math.round(toplamInsaatAlani * insaatBirimMaliyetTL);
-  const toplamHasiatTL = Math.round(toplamInsaatAlani * ortalamaSatisM2TL);
-  const muteahhitHasiatTL = Math.round((toplamHasiatTL * (100 - malSahibiOran)) / 100);
-  const tahminiNetKarTL = muteahhitHasiatTL - toplamMaliyetTL;
-  const roiYuzde = toplamMaliyetTL > 0 ? Math.round((tahminiNetKarTL / toplamMaliyetTL) * 100) : 0;
+  const emsalAlani = Math.round(arsaAlani * emsal * 100) / 100;
+  const emsalHariciAlani = Math.round(emsalAlani * (emsalHariciOran / 100) * 100) / 100;
+  // Bodrum (otopark/sığınak) genelde çekmeler hariç taban alanının ~%115'i kadar (max arsanın %75'i)
+  const tekBodrumAlani = Math.round(Math.min(arsaAlani * 0.75, tabanAlani * 1.15) * 100) / 100;
+  const toplamBodrumAlani = Math.round(tekBodrumAlani * bodrumKatSayisi * 100) / 100;
 
-  const formatCurrency = (val: number) =>
-    new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY', maximumFractionDigits: 0 }).format(val);
+  // 1) Toplam Ruhsat / İnşaat Maliyeti Alanı
+  const ustYapiInsaatAlani = Math.round((emsalAlani + emsalHariciAlani) * 100) / 100;
+  const toplamRuhsatAlani = Math.round((ustYapiInsaatAlani + toplamBodrumAlani) * 100) / 100;
+
+  // 2) Satılabilir Alan (Planlı Alanlar Yönetmeliği: Emsal + balkon/ortak payın ~%55'i brüt satışa yansır)
+  const toplamSatilabilirAlan = Math.round((emsalAlani + emsalHariciAlani * 0.55) * 100) / 100;
+  const ticariSatilabilirAlan = zeminKatTicari
+    ? Math.round(Math.min(tabanAlani * 0.8, toplamSatilabilirAlan * 0.35) * 100) / 100
+    : 0;
+  const konutSatilabilirAlan = Math.max(0, Math.round((toplamSatilabilirAlan - ticariSatilabilirAlan) * 100) / 100);
+  const yeniKonutAdedi = Math.max(1, Math.floor(konutSatilabilirAlan / ortalamaDaireM2));
+
+  // 3) Gerçekçi Maliyet Kalemleri
+  // Üst yapı tam birim maliyet, bodrum/otopark %65 birim maliyet (kaba+havalandırma+epoksi)
+  const ustYapiMaliyetTL = Math.round(ustYapiInsaatAlani * insaatBirimMaliyetTL);
+  const bodrumMaliyetTL = Math.round(toplamBodrumAlani * insaatBirimMaliyetTL * 0.65);
+  const hamInsaatMaliyetTL = ustYapiMaliyetTL + bodrumMaliyetTL;
+  const zeminIksaMaliyetTL = Math.round(hamInsaatMaliyetTL * (groundAdj.pct / 100));
+  // Proje, ruhsat, yapı denetim, sigorta, şantiye genel giderleri (~%6; 6306 dönüşümde harç muafiyeti nedeniyle ~%4.5)
+  const projeRuhsatOran = mevcutDaireSayisi > 0 ? 0.045 : 0.06;
+  const projeRuhsatMaliyetTL = Math.round(hamInsaatMaliyetTL * projeRuhsatOran);
+  // Yıkım + Kira Yardımı (mevcut bina varsa)
+  const yikimMaliyetTL = mevcutDaireSayisi > 0 ? Math.round(mevcutDaireSayisi * mevcutDaireM2 * 900) : 0;
+  const kiraDestegiMaliyetTL = mevcutDaireSayisi > 0 ? Math.round(mevcutDaireSayisi * aylikKiraYardimiTL * insaatSuresiAy) : 0;
+
+  const toplamProjeMaliyetiTL =
+    hamInsaatMaliyetTL + zeminIksaMaliyetTL + projeRuhsatMaliyetTL + yikimMaliyetTL + kiraDestegiMaliyetTL;
+
+  // 4) Toplam Piyasa Hasılatı (Konut + Zemin Ticari)
+  const ticariSatisM2TL = Math.round(ortalamaSatisM2TL * benchmark.ticariCarpan);
+  const konutHasilatTL = Math.round(konutSatilabilirAlan * ortalamaSatisM2TL);
+  const ticariHasilatTL = Math.round(ticariSatilabilirAlan * ticariSatisM2TL);
+  const toplamHasilatTL = konutHasilatTL + ticariHasilatTL;
+
+  // 5) SEÇENEK A: Kat Karşılığı Paylaşım
+  const muteahhitPayOrani = (100 - malSahibiOran) / 100;
+  const malikPayOrani = malSahibiOran / 100;
+  const muteahhitHasilatTL = Math.round(toplamHasilatTL * muteahhitPayOrani);
+  const katKarsiligiNetKarTL = muteahhitHasilatTL - toplamProjeMaliyetiTL;
+  const katKarsiligiRoi =
+    toplamProjeMaliyetiTL > 0 ? Math.round((katKarsiligiNetKarTL / toplamProjeMaliyetiTL) * 100) : 0;
+
+  // Maliklerin mevcut dairelerine kıyasla yeni ortalama brüt alanı
+  const malikToplamKonutAlani = Math.round(konutSatilabilirAlan * malikPayOrani);
+  const malikYeniOrtDaireM2 =
+    mevcutDaireSayisi > 0 ? Math.round((malikToplamKonutAlani / mevcutDaireSayisi) * 10) / 10 : ortalamaDaireM2;
+  const malikM2DegisimYuzde =
+    mevcutDaireSayisi > 0 && mevcutDaireM2 > 0
+      ? Math.round(((malikYeniOrtDaireM2 - mevcutDaireM2) / mevcutDaireM2) * 100)
+      : 0;
+
+  // Müteahhitin hedef kâr oranını (hedefKarOrani) yakalayabileceği MAKSİMUM malik paylaşım oranı
+  const gerekliMuteahhitHasilatiTL = toplamProjeMaliyetiTL * (1 + hedefKarOrani / 100);
+  const maxKurtaranMalikOrani =
+    toplamHasilatTL > 0
+      ? Math.max(0, Math.min(80, Math.floor((1 - gerekliMuteahhitHasilatiTL / toplamHasilatTL) * 100)))
+      : 0;
+
+  // 6) SEÇENEK B: Maliyet + Hedef Kâr ile Teklif Fiyatı (Taahhüt / Üste Farklı Kentsel Dönüşüm)
+  // Eğer mevcut binadaki tüm daireler maliklere kalıp artan daire/dükkan müteahhide kalırsa:
+  const mevcutToplamAlan = mevcutDaireSayisi * mevcutDaireM2;
+  const artanSatilabilirKonutAlani = Math.max(0, konutSatilabilirAlan - mevcutToplamAlan);
+  const artanDaireAdedi = Math.floor(artanSatilabilirKonutAlani / ortalamaDaireM2);
+  const artanEkGelirTL = Math.round(artanSatilabilirKonutAlani * ortalamaSatisM2TL) + ticariHasilatTL;
+
+  const hedeflenenToplamGelirTL = Math.round(toplamProjeMaliyetiTL * (1 + hedefKarOrani / 100));
+  // Maliklerden istenecek toplam fark (negatif çıkarsa müteahhit maliklere üste para verebilir / kat karşılığı çok kârlı!)
+  const maliklerdenToplamFarkTL = hedeflenenToplamGelirTL - artanEkGelirTL;
+  const daireBasiTeklifTL =
+    mevcutDaireSayisi > 0
+      ? Math.round(maliklerdenToplamFarkTL / mevcutDaireSayisi)
+      : Math.round(hedeflenenToplamGelirTL / yeniKonutAdedi);
+  const tamTaahhutDaireBasiTL =
+    mevcutDaireSayisi > 0
+      ? Math.round(hedeflenenToplamGelirTL / mevcutDaireSayisi)
+      : Math.round(hedeflenenToplamGelirTL / yeniKonutAdedi);
+
+  const formatTL = (val: number) =>
+    new Intl.NumberFormat('tr-TR', {
+      style: 'currency',
+      currency: 'TRY',
+      maximumFractionDigits: 0,
+    }).format(val);
+
+  const formatCompactTL = (val: number) => {
+    const abs = Math.abs(val);
+    const sign = val < 0 ? '-' : '';
+    if (abs >= 1_000_000) {
+      return `${sign}${(abs / 1_000_000).toLocaleString('tr-TR', { maximumFractionDigits: 2 })} Mn ₺`;
+    }
+    return formatTL(val);
+  };
+
+  const handleCopyProposalSummary = async () => {
+    const lines = [
+      `KENTSEL DÖNÜŞÜM / İMAR ÖN FİZİBİLİTE ÖZETİ`,
+      `Parsel: ${p.ilAd} / ${p.ilceAd} / ${p.mahalleAd} · Ada ${p.adaNo} / Parsel ${p.parselNo}`,
+      `Tapu Alanı: ${p.alanFormatted} | Zemin: ${p.jeoteknik?.zeminSinifi || 'ZC'}`,
+      `---`,
+      `Mevcut Durum: ${mevcutDaireSayisi > 0 ? `${mevcutDaireSayisi} Daire (Ort. ${mevcutDaireM2} m²)` : 'Boş Arsa'}`,
+      `Yeni Yapı (KAKS ${emsal} / TAKS ${taks} / ${katAdeti} Kat + ${bodrumKatSayisi} Bodrum):`,
+      `• Toplam Ruhsat Alanı: ${toplamRuhsatAlani.toLocaleString('tr-TR')} m²`,
+      `• Satılabilir Alan: ${toplamSatilabilirAlan.toLocaleString('tr-TR')} m² (${yeniKonutAdedi} Daire${ticariSatilabilirAlan > 0 ? ` + ${ticariSatilabilirAlan} m² Dükkan` : ''})`,
+      `---`,
+      `Toplam Proje Maliyeti (${BUILD_QUALITY_TIERS.find((t) => t.id === yapiSinifi)?.code}): ${formatTL(toplamProjeMaliyetiTL)}`,
+      `• Anahtar Teslim İnşaat: ${formatTL(hamInsaatMaliyetTL)}`,
+      `• Zemin & İksa (+%${groundAdj.pct}): ${formatTL(zeminIksaMaliyetTL)}`,
+      `• Proje/Ruhsat & Yıkım/Kira: ${formatTL(projeRuhsatMaliyetTL + yikimMaliyetTL + kiraDestegiMaliyetTL)}`,
+      `---`,
+      teklifTipi === 'kat_karsiligi'
+        ? `KAT KARŞILIĞI TEKLİFİ (%${malSahibiOran} Malik / %${100 - malSahibiOran} Müteahhit):`
+        : `MALİYET + %${hedefKarOrani} KÂR TEKLİF MODELİ:`,
+      teklifTipi === 'kat_karsiligi'
+        ? `• Malik Yeni Ort. Daire: ~${malikYeniOrtDaireM2} m² (${malikM2DegisimYuzde >= 0 ? '+' : ''}%${malikM2DegisimYuzde}) | Müteahhit Net Kâr: ${formatTL(katKarsiligiNetKarTL)} (ROI %${katKarsiligiRoi})`
+        : mevcutDaireSayisi > 0
+          ? `• Mevcut m² Korunursa Daire Başı Fark: ${maliklerdenToplamFarkTL > 0 ? formatTL(daireBasiTeklifTL) : 'Üste Ödeme Gerektirmez (Artan Alan Kurtarıyor)'} | Tam Taahhüt Daire Başı: ${formatTL(tamTaahhutDaireBasiTL)}`
+          : `• Toplam Hedef Satış Bedeli: ${formatTL(hedeflenenToplamGelirTL)}`,
+    ];
+
+    const text = lines.join('\n');
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2000);
+    } catch {
+      // Ignore copy failure
+    }
+  };
 
   const handleSave = () => {
     onSaveParams(p.id, {
@@ -51,212 +309,628 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
       ortalamaDaireM2,
       insaatBirimMaliyetTL,
       ortalamaSatisM2TL,
+      malSahibiOran,
+      emsalHariciOran,
+      bodrumKatSayisi,
+      yapiSinifi,
+      mevcutDaireSayisi,
+      mevcutDaireM2,
+      zeminKatTicari,
+      hedefKarOrani,
+      insaatSuresiAy,
+      aylikKiraYardimiTL,
+      teklifTipi,
     });
     onClose();
   };
 
+  const eplanUrl = p.eplanUrl || 'https://planaski.ibb.gov.tr/';
+
   return (
-    <div className="fixed inset-0 z-[1300] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+    <div
+      className="fixed inset-0 z-[1300] bg-slate-950/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="bg-white border-t sm:border border-slate-200 rounded-t-3xl sm:rounded-2xl max-w-3xl w-full max-h-[93dvh] flex flex-col overflow-hidden shadow-2xl">
+        {/* Mobile Sheet Handle */}
+        <div className="sm:hidden pt-2.5 pb-1 flex justify-center bg-slate-50 shrink-0">
+          <div className="w-10 h-1.5 rounded-full bg-slate-300" />
+        </div>
+
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 bg-slate-50">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center">
+        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-slate-200 bg-slate-50 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0">
               <Calculator className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900">
-                Müteahhitlik İmar ve Fizibilite Simülatörü
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900 truncate">
+                Kentsel Dönüşüm Fizibilitesi
               </h2>
-              <p className="text-xs text-slate-500 font-mono">
-                {p.ilAd} / {p.ilceAd} · Ada {p.adaNo} / Parsel {p.parselNo} ({p.alanFormatted})
+              <p className="text-[11px] text-slate-500 font-mono tabular-nums truncate">
+                {p.ilceAd} · Ada {p.adaNo}/{p.parselNo} · {p.alanFormatted}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-200 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
 
-        {/* Scrollable Body */}
-        <div className="p-5 overflow-y-auto space-y-5 text-xs text-slate-700">
-          {/* Inputs Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Emsal (KAKS)</label>
-              <input
-                type="number"
-                step="0.05"
-                value={emsal}
-                onChange={(e) => setEmsal(parseFloat(e.target.value) || 1)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">TAKS (Taban Oranı)</label>
-              <input
-                type="number"
-                step="0.05"
-                value={taks}
-                onChange={(e) => setTaks(parseFloat(e.target.value) || 0.3)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Kat Adeti</label>
-              <input
-                type="number"
-                value={katAdeti}
-                onChange={(e) => setKatAdeti(parseInt(e.target.value, 10) || 5)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Ortalama Daire Net (m²)</label>
-              <input
-                type="number"
-                value={ortalamaDaireM2}
-                onChange={(e) => setOrtalamaDaireM2(parseInt(e.target.value, 10) || 100)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Kaba İnşaat Maliyet (TL/m²)</label>
-              <input
-                type="number"
-                step="1000"
-                value={insaatBirimMaliyetTL}
-                onChange={(e) => setInsaatBirimMaliyetTL(parseFloat(e.target.value) || 20000)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Ortalama Satış Fiyatı (TL/m²)</label>
-              <input
-                type="number"
-                step="1000"
-                value={ortalamaSatisM2TL}
-                onChange={(e) => setOrtalamaSatisM2TL(parseFloat(e.target.value) || 50000)}
-                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
-              />
-            </div>
-          </div>
-
-          {/* Results Summary Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-xl">
-              <div className="flex items-center gap-1.5 text-blue-700 mb-1 font-medium">
-                <Building2 className="w-4 h-4" />
-                <span>Toplam İnşaat Alanı</span>
-              </div>
-              <div className="text-base font-bold text-slate-900 font-mono tabular-nums">
-                {toplamInsaatAlani.toLocaleString('tr-TR')} m²
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">Taban: {tabanAlani} m²</div>
-            </div>
-
-            <div className="p-3.5 bg-emerald-50/70 border border-emerald-200 rounded-xl">
-              <div className="flex items-center gap-1.5 text-emerald-700 mb-1 font-medium">
-                <ShieldCheck className="w-4 h-4" />
-                <span>Tahmini Bağımsız Bölüm</span>
-              </div>
-              <div className="text-base font-bold text-slate-900 font-mono tabular-nums">
-                ~{tahminiDaireSayisi} Daire
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">Ort. {ortalamaDaireM2} m² net</div>
-            </div>
-
-            <div className="p-3.5 bg-amber-50/70 border border-amber-200 rounded-xl">
-              <div className="flex items-center gap-1.5 text-amber-700 mb-1 font-medium">
-                <Coins className="w-4 h-4" />
-                <span>Toplam İnşaat Maliyeti</span>
-              </div>
-              <div className="text-sm font-bold text-slate-900 font-mono tabular-nums truncate">
-                {formatCurrency(toplamMaliyetTL)}
-              </div>
-              <div className="text-[10px] text-slate-500 mt-0.5">{insaatBirimMaliyetTL.toLocaleString()} TL/m²</div>
-            </div>
-
-            <div className="p-3.5 bg-purple-50/70 border border-purple-200 rounded-xl">
-              <div className="flex items-center gap-1.5 text-purple-700 mb-1 font-medium">
-                <TrendingUp className="w-4 h-4" />
-                <span>Tahmini Müteahhit Kârı</span>
-              </div>
-              <div className="text-sm font-bold text-purple-900 font-mono tabular-nums truncate">
-                {formatCurrency(tahminiNetKarTL)}
-              </div>
-              <div className="text-[10px] text-purple-700 mt-0.5 font-semibold">ROI: %{roiYuzde}</div>
-            </div>
-          </div>
-
-          {/* Kat Karşılığı Paylaşım Özeti */}
-          <div className="p-4 bg-slate-900 text-slate-100 rounded-xl space-y-2">
-            <div className="flex items-center justify-between text-xs font-semibold border-b border-slate-800 pb-2">
-              <span>Kat Karşılığı Oran Simülasyonu (Arsa Sahibi / Müteahhit)</span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMalSahibiOran(40)}
-                  className={`px-2 py-0.5 rounded text-[11px] ${malSahibiOran === 40 ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'}`}
-                >
-                  %40
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMalSahibiOran(50)}
-                  className={`px-2 py-0.5 rounded text-[11px] ${malSahibiOran === 50 ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'}`}
-                >
-                  %50
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMalSahibiOran(60)}
-                  className={`px-2 py-0.5 rounded text-[11px] ${malSahibiOran === 60 ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'}`}
-                >
-                  %60
-                </button>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-4 pt-1">
-              <div>
-                <span className="text-slate-400 block text-[11px]">Mal Sahibi Hissesi (%{malSahibiOran})</span>
-                <span className="font-mono text-sm font-bold text-white">
-                  ~{Math.round(tahminiDaireSayisi * (malSahibiOran / 100))} Daire ({formatCurrency((toplamHasiatTL * malSahibiOran) / 100)})
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-400 block text-[11px]">Müteahhit Hissesi (%{100 - malSahibiOran})</span>
-                <span className="font-mono text-sm font-bold text-emerald-400">
-                  ~{Math.round(tahminiDaireSayisi * ((100 - malSahibiOran) / 100))} Daire ({formatCurrency(muteahhitHasiatTL)})
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
-          <span className="text-[11px] text-slate-500">
-            * Hesaplamalar yaklaşık piyasa birim maliyetleri ve emsal baz alınarak simüle edilmiştir.
-          </span>
-          <div className="flex gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <a
+              href={eplanUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hidden sm:inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:border-blue-300 hover:text-blue-700 rounded-xl transition-colors whitespace-nowrap"
+              title="İBB E-Plan üzerinden kesin TAKS/KAKS değerlerini kontrol edin"
+            >
+              <span>E-Plan</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <button
+              type="button"
+              onClick={handleResetToDistrictBenchmark}
+              className="w-10 h-10 flex items-center justify-center text-slate-600 hover:text-slate-900 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors"
+              title={`${benchmark.label} bölge referanslarına sıfırla`}
+              aria-label="Bölge varsayılanına sıfırla"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors"
+              className="w-10 h-10 flex items-center justify-center text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-200 transition-colors"
+              aria-label="Kapat"
             >
-              İptal
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Content */}
+        <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain space-y-4 text-xs text-slate-700">
+          {/* Regional Calibration Context Line */}
+          <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-slate-900">{benchmark.label} Piyasa Referansı</span>
+              <span className="font-mono tabular-nums text-amber-800 font-semibold">{groundAdj.label.split(' ')[0]} · +%{groundAdj.pct} İksa</span>
+            </div>
+            <p className="text-slate-600 leading-relaxed">{benchmark.not}</p>
+          </div>
+
+          {/* Primary Proposal Mode Switcher */}
+          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setTeklifTipi('kat_karsiligi')}
+              className={`min-h-[42px] py-2 px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                teklifTipi === 'kat_karsiligi'
+                  ? 'bg-white text-slate-900 shadow-xs font-bold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Kat Karşılığı (%)
+            </button>
+            <button
+              type="button"
+              onClick={() => setTeklifTipi('taahhut_fark')}
+              className={`min-h-[42px] py-2 px-2.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                teklifTipi === 'taahhut_fark'
+                  ? 'bg-white text-slate-900 shadow-xs font-bold'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Maliyet + Kâr Teklifi
+            </button>
+          </div>
+
+          {/* Headline Decision Result Banner */}
+          {teklifTipi === 'kat_karsiligi' ? (
+            <div
+              className={`p-4 rounded-2xl border ${
+                katKarsiligiNetKarTL >= 0
+                  ? 'bg-slate-900 text-white border-slate-800'
+                  : 'bg-red-950 text-white border-red-900'
+              }`}
+            >
+              <div className="space-y-2.5 pb-3 border-b border-white/10">
+                <div className="flex items-center gap-2">
+                  {katKarsiligiNetKarTL >= 0 ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                  <span className="font-bold text-xs sm:text-sm">
+                    %{malSahibiOran} Malik / %{100 - malSahibiOran} Müteahhit
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {[40, 45, 50, 55, 60].map((oran) => (
+                    <button
+                      key={oran}
+                      type="button"
+                      onClick={() => setMalSahibiOran(oran)}
+                      className={`min-h-[38px] rounded-lg text-xs font-mono transition-colors ${
+                        malSahibiOran === oran
+                          ? 'bg-blue-600 text-white font-bold'
+                          : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                      }`}
+                    >
+                      %{oran}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3">
+                <div>
+                  <span className="text-[11px] text-slate-400 block">Müteahhit Net Kâr</span>
+                  <span
+                    className={`text-base font-bold font-mono tabular-nums ${
+                      katKarsiligiNetKarTL >= 0 ? 'text-emerald-400' : 'text-rose-300'
+                    }`}
+                  >
+                    {formatCompactTL(katKarsiligiNetKarTL)}
+                  </span>
+                  <span className="block text-[11px] font-mono text-slate-300">ROI: %{katKarsiligiRoi}</span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-400 block">Kurtaran Max Malik</span>
+                  <span className="text-base font-bold font-mono tabular-nums text-sky-300">
+                    %{maxKurtaranMalikOrani}
+                  </span>
+                  <span className="block text-[11px] text-slate-300">
+                    {maxKurtaranMalikOrani < malSahibiOran ? 'Üste fark gerekir' : 'Kat karşılığı kurtarır'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-400 block">
+                    {mevcutDaireSayisi > 0 ? 'Malik Yeni Daire' : 'Malik Payı'}
+                  </span>
+                  <span className="text-base font-bold font-mono tabular-nums text-white">
+                    {mevcutDaireSayisi > 0 ? `~${malikYeniOrtDaireM2} m²` : `~${Math.round(yeniKonutAdedi * malikPayOrani)} Daire`}
+                  </span>
+                  <span className="block text-[11px] font-mono text-slate-300">
+                    {mevcutDaireSayisi > 0
+                      ? `Mevcut ${mevcutDaireM2} (${malikM2DegisimYuzde >= 0 ? '+' : ''}%${malikM2DegisimYuzde})`
+                      : `${malikToplamKonutAlani.toLocaleString('tr-TR')} m²`}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[11px] text-slate-400 block">Müteahhit Hasılat</span>
+                  <span className="text-base font-bold font-mono tabular-nums text-white">
+                    {formatCompactTL(muteahhitHasilatTL)}
+                  </span>
+                  <span className="block text-[11px] font-mono text-slate-300">
+                    ~{Math.max(0, yeniKonutAdedi - Math.round(yeniKonutAdedi * malikPayOrani))} Daire
+                    {ticariSatilabilirAlan > 0 ? ' + Dükkan' : ''}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="p-4 rounded-2xl bg-slate-900 text-white border border-slate-800">
+              <div className="space-y-2.5 pb-3 border-b border-white/10">
+                <div className="flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span className="font-bold text-xs sm:text-sm">
+                    Hedef %{hedefKarOrani} Kâr ile Teklif Fiyatı
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {[15, 20, 25, 30, 35].map((kar) => (
+                    <button
+                      key={kar}
+                      type="button"
+                      onClick={() => setHedefKarOrani(kar)}
+                      className={`min-h-[38px] rounded-lg text-xs font-mono transition-colors ${
+                        hedefKarOrani === kar
+                          ? 'bg-blue-600 text-white font-bold'
+                          : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                      }`}
+                    >
+                      %{kar}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3">
+                <div className="p-3 bg-white/5 rounded-xl border border-white/10">
+                  <span className="text-[11px] text-slate-300 block">
+                    {mevcutDaireSayisi > 0 ? 'Daire Başı Üste Fark (Mevcut m² Korunursa)' : 'Daire Başı Hedef Satış'}
+                  </span>
+                  <span
+                    className={`text-lg font-bold font-mono tabular-nums block mt-0.5 ${
+                      maliklerdenToplamFarkTL <= 0 ? 'text-emerald-400' : 'text-sky-300'
+                    }`}
+                  >
+                    {mevcutDaireSayisi > 0 && maliklerdenToplamFarkTL <= 0
+                      ? '0 ₺ (Artan Alan Yeterli)'
+                      : formatTL(daireBasiTeklifTL)}
+                  </span>
+                  <span className="text-[11px] text-slate-400 block mt-0.5">
+                    {mevcutDaireSayisi > 0
+                      ? `Artan ${artanSatilabilirKonutAlani} m² (~${artanDaireAdedi} daire${ticariSatilabilirAlan > 0 ? ' + dükkan' : ''}) düşüldü`
+                      : `Toplam ${yeniKonutAdedi} daire için ortalama`}
+                  </span>
+                </div>
+
+                <div className="p-3 bg-white/5 rounded-xl border border-white/10">
+                  <span className="text-[11px] text-slate-300 block">
+                    Tam Taahhüt (Daire Başı)
+                  </span>
+                  <span className="text-lg font-bold font-mono tabular-nums text-white block mt-0.5">
+                    {formatTL(tamTaahhutDaireBasiTL)}
+                  </span>
+                  <span className="text-[11px] text-slate-400 block mt-0.5">
+                    Tüm bina maliklere kalırsa (+%{hedefKarOrani} kâr)
+                  </span>
+                </div>
+
+                <div className="p-3 bg-white/5 rounded-xl border border-white/10">
+                  <span className="text-[11px] text-slate-300 block">Toplam Teklif / Net Kâr</span>
+                  <span className="text-lg font-bold font-mono tabular-nums text-emerald-400 block mt-0.5">
+                    {formatCompactTL(hedeflenenToplamGelirTL)}
+                  </span>
+                  <span className="text-[11px] text-slate-400 font-mono block mt-0.5">
+                    Kâr: {formatCompactTL(hedeflenenToplamGelirTL - toplamProjeMaliyetiTL)}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Input Section Switcher */}
+          <div className="border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="p-2 bg-slate-50 border-b border-slate-200 grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveInputSection('yapi')}
+                className={`min-h-[40px] flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl transition-colors ${
+                  activeInputSection === 'yapi'
+                    ? 'bg-white text-slate-900 shadow-2xs border border-slate-200 font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
+                <span>Mevcut & Yeni Yapı</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveInputSection('finans')}
+                className={`min-h-[40px] flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl transition-colors ${
+                  activeInputSection === 'finans'
+                    ? 'bg-white text-slate-900 shadow-2xs border border-slate-200 font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Coins className="w-3.5 h-3.5 text-amber-600" />
+                <span>Maliyet & Satış</span>
+              </button>
+            </div>
+
+            {activeInputSection === 'yapi' ? (
+              <div className="p-3.5 space-y-3.5">
+                {/* Mevcut Bina Row */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pb-3 border-b border-slate-100">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Mevcut Daire</label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min="0"
+                      value={mevcutDaireText}
+                      onChange={(e) => setMevcutDaireText(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Mevcut m²</label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min="25"
+                      value={mevcutDaireM2Text}
+                      onChange={(e) => setMevcutDaireM2Text(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Yeni Daire m²</label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min="35"
+                      value={daireM2Text}
+                      onChange={(e) => setDaireM2Text(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div className="flex flex-col justify-end">
+                    <label className="min-h-[44px] flex items-center gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl cursor-pointer hover:border-blue-400">
+                      <input
+                        type="checkbox"
+                        checked={zeminKatTicari}
+                        onChange={(e) => setZeminKatTicari(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span className="text-xs font-semibold text-slate-800 leading-tight">Zemin Dükkan</span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Yeni Yapı İmar Row */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Emsal (KAKS)</label>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.05"
+                      min="0.1"
+                      value={emsalText}
+                      onChange={(e) => setEmsalText(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">TAKS (Taban)</label>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.05"
+                      min="0.1"
+                      max="1"
+                      value={taksText}
+                      onChange={(e) => setTaksText(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Kat Adeti</label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min="1"
+                      value={katText}
+                      onChange={(e) => setKatText(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Emsal Harici %</label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min="0"
+                      max="30"
+                      value={emsalHariciText}
+                      onChange={(e) => setEmsalHariciText(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div className="col-span-2 sm:col-span-1">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Bodrum / Otopark</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[0, 1, 2].map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          onClick={() => setBodrumKatSayisi(b)}
+                          className={`min-h-[44px] rounded-xl font-mono text-sm font-semibold border transition-colors ${
+                            bodrumKatSayisi === b
+                              ? 'bg-blue-600 text-white border-blue-600'
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {b}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="p-3.5 space-y-3.5">
+                {/* Build Quality Tier Selector */}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Yapı Kalite Sınıfı (Anahtar Teslim)
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {BUILD_QUALITY_TIERS.map((tier) => (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        onClick={() => handleTierSelect(tier.id)}
+                        className={`min-h-[52px] p-2.5 text-left rounded-xl border transition-colors ${
+                          yapiSinifi === tier.id
+                            ? 'bg-blue-50 border-blue-500 text-slate-900'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between font-bold text-xs">
+                          <span>{tier.label}</span>
+                          <span className="font-mono text-[10px] text-blue-700">{tier.code}</span>
+                        </div>
+                        <div className="font-mono tabular-nums text-[11px] text-slate-600 mt-0.5">
+                          {tier.costPerSqmTL.toLocaleString('tr-TR')} ₺/m²
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Financial Numeric Inputs */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">İnşaat (TL/m²)</label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      step="1000"
+                      min="0"
+                      value={maliyetText}
+                      onChange={(e) => setMaliyetText(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Satış (TL/m²)</label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      step="2500"
+                      min="0"
+                      value={satisText}
+                      onChange={(e) => setSatisText(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Kira (TL/Ay)</label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      step="1000"
+                      min="0"
+                      value={kiraYardimiText}
+                      onChange={(e) => setKiraYardimiText(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">Süre (Ay)</label>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min="6"
+                      max="48"
+                      value={insaatSuresiText}
+                      onChange={(e) => setInsaatSuresiText(e.target.value)}
+                      className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono tabular-nums text-slate-900 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Transparent Area & Cost Breakdown Table */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Architectural Area Ledger */}
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
+              <div className="flex items-center gap-1.5 font-bold text-slate-900 pb-1.5 border-b border-slate-200">
+                <Building2 className="w-3.5 h-3.5 text-blue-600" />
+                <span>Mimari Alan Özeti</span>
+              </div>
+              <div className="space-y-1.5 text-xs">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-600">Emsal Alanı (KAKS {emsal})</span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
+                    {emsalAlani.toLocaleString('tr-TR')} m²
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-600">Emsal Harici (+%{emsalHariciOran})</span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
+                    {emsalHariciAlani.toLocaleString('tr-TR')} m²
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-600">Bodrum / Otopark ({bodrumKatSayisi} Kat)</span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
+                    {toplamBodrumAlani.toLocaleString('tr-TR')} m²
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2 pt-1.5 border-t border-slate-200 font-bold text-slate-950">
+                  <span>Toplam Ruhsat Alanı</span>
+                  <span className="font-mono tabular-nums shrink-0">{toplamRuhsatAlani.toLocaleString('tr-TR')} m²</span>
+                </div>
+                <div className="flex justify-between gap-2 text-blue-700 font-semibold">
+                  <span>
+                    Satılabilir ({yeniKonutAdedi} Daire{ticariSatilabilirAlan > 0 ? ' + Dükkan' : ''})
+                  </span>
+                  <span className="font-mono tabular-nums shrink-0">
+                    {toplamSatilabilirAlan.toLocaleString('tr-TR')} m²
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Cost Ledger */}
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
+              <div className="flex items-center gap-1.5 font-bold text-slate-900 pb-1.5 border-b border-slate-200">
+                <Coins className="w-3.5 h-3.5 text-amber-600" />
+                <span>Maliyet Kalemleri</span>
+              </div>
+              <div className="space-y-1.5 text-xs">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-600">Üst Yapı + Bodrum</span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
+                    {formatCompactTL(hamInsaatMaliyetTL)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-600">Zemin & İksa (+%{groundAdj.pct})</span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
+                    {formatCompactTL(zeminIksaMaliyetTL)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-600">
+                    Proje & Ruhsat (%{Math.round(projeRuhsatOran * 1000) / 10})
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
+                    {formatCompactTL(projeRuhsatMaliyetTL)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-600">
+                    Yıkım + Kira ({mevcutDaireSayisi} × {insaatSuresiAy} Ay)
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-900 shrink-0">
+                    {formatCompactTL(yikimMaliyetTL + kiraDestegiMaliyetTL)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2 pt-1.5 border-t border-slate-200 font-bold text-slate-950">
+                  <span>Toplam Proje Maliyeti</span>
+                  <span className="font-mono tabular-nums shrink-0">{formatCompactTL(toplamProjeMaliyetiTL)}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Sticky Thumb-Zone Action Footer (Safe-area aware for iOS) */}
+        <div className="px-4 sm:px-5 pt-3 pb-[max(0.85rem,env(safe-area-inset-bottom))] bg-slate-50 border-t border-slate-200 grid grid-cols-2 sm:flex sm:items-center sm:justify-between gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleCopyProposalSummary}
+            className="min-h-[44px] flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors whitespace-nowrap"
+          >
+            {copiedSummary ? (
+              <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+            ) : (
+              <Copy className="w-4 h-4 text-blue-600 shrink-0" />
+            )}
+            <span>{copiedSummary ? 'Kopyalandı' : 'Özeti Kopyala'}</span>
+          </button>
+
+          <div className="flex items-center gap-2 sm:ml-auto">
+            <button
+              type="button"
+              onClick={onClose}
+              className="hidden sm:inline-flex min-h-[44px] items-center justify-center px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-xl transition-colors"
+            >
+              Kapat
             </button>
             <button
               type="button"
               onClick={handleSave}
-              className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors"
+              className="w-full sm:w-auto min-h-[44px] flex items-center justify-center px-4 py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors whitespace-nowrap"
             >
-              Parametreleri Kaydet
+              Fizibiliteyi Kaydet
             </button>
           </div>
         </div>

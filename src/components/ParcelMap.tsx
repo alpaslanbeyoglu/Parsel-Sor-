@@ -1,9 +1,9 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
-  Layers,
   Crosshair,
   Maximize2,
+  Minimize2,
   Plus,
   Minus,
   MousePointerClick,
@@ -11,15 +11,15 @@ import {
   Eye,
   EyeOff,
   Calculator,
-  Search,
   Star,
   Download,
-  Activity,
-  FileText,
-  MapPin,
   ExternalLink,
+  LocateFixed,
+  ChevronDown,
+  ChevronUp,
+  Hand,
 } from 'lucide-react';
-import type { MapBaseLayer, ParcelFeature, SavedParcelItem } from '../types/parcel';
+import type { MapBaseLayer, ParcelFeature, SavedParcelItem, UserLocation } from '../types/parcel';
 import { exportAsGeoJSON } from '../services/tkgmService';
 
 // Fix Leaflet default marker icons for Vite/ESM bundlers safely
@@ -46,8 +46,10 @@ interface ParcelMapProps {
   onMapCoordinateQuery: (lat: number, lng: number) => void;
   onSelectSavedParcel: (feature: ParcelFeature) => void;
   flyToCenter: { lat: number; lng: number; zoom: number } | null;
+  userLocation: UserLocation | null;
+  isLocating: boolean;
+  onLocateUser: () => void;
   onOpenContractorModal?: () => void;
-  onOpenInquiry?: () => void;
   onOpenDetails?: () => void;
   onToggleFavorite?: (feature: ParcelFeature) => void;
   isFavorite?: boolean;
@@ -62,7 +64,7 @@ const TILE_LAYERS: Record<
 > = {
   osm: {
     name: 'OpenStreetMap Kadastro & Sokak',
-    shortName: 'Sokak (OSM)',
+    shortName: 'Sokak',
     url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
     attribution: '&copy; OpenStreetMap',
     maxZoom: 19,
@@ -76,21 +78,21 @@ const TILE_LAYERS: Record<
   },
   'carto-light': {
     name: 'CBS Açık Harita (CartoDB)',
-    shortName: 'Teknik Açık',
+    shortName: 'Açık',
     url: 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
     attribution: '&copy; CARTO',
     maxZoom: 20,
   },
   'carto-dark': {
     name: 'CBS Koyu Harita (CartoDB)',
-    shortName: 'Teknik Koyu',
+    shortName: 'Koyu',
     url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
     attribution: '&copy; CARTO',
     maxZoom: 20,
   },
   topo: {
     name: 'Topografik Eğim & Yükseklik',
-    shortName: 'Topografik',
+    shortName: 'Topo',
     url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
     attribution: '&copy; OpenTopoMap',
     maxZoom: 17,
@@ -107,8 +109,10 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
   onMapCoordinateQuery,
   onSelectSavedParcel,
   flyToCenter,
+  userLocation,
+  isLocating,
+  onLocateUser,
   onOpenContractorModal,
-  onOpenInquiry,
   onOpenDetails,
   onToggleFavorite,
   isFavorite,
@@ -121,6 +125,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
   const tileLayerRef = useRef<L.TileLayer | null>(null);
   const activeLayerGroupRef = useRef<L.LayerGroup | null>(null);
   const savedLayerGroupRef = useRef<L.LayerGroup | null>(null);
+  const userLocationGroupRef = useRef<L.LayerGroup | null>(null);
   const clickMarkerRef = useRef<L.Marker | null>(null);
 
   const [baseLayer, setBaseLayer] = useState<MapBaseLayer>('osm');
@@ -130,20 +135,27 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
     lng: 28.9784,
   });
   const [currentZoom, setCurrentZoom] = useState<number>(13);
-  const [isBottomCardMinimized, setIsBottomCardMinimized] = useState<boolean>(false);
+  const [isBottomCardMinimized, setIsBottomCardMinimized] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false
+  );
 
-  // References to keep event handlers fresh
+  // Keep event handler refs fresh inside Leaflet listeners
   const onMapCoordQueryRef = useRef(onMapCoordinateQuery);
   useEffect(() => {
     onMapCoordQueryRef.current = onMapCoordinateQuery;
   }, [onMapCoordinateQuery]);
 
-  // Trigger leaflet map sizing
-  const invalidateSize = useCallback(() => {
-    if (mapInstanceRef.current) {
-      mapInstanceRef.current.invalidateSize();
+  const mapClickModeRef = useRef(mapClickMode);
+  useEffect(() => {
+    mapClickModeRef.current = mapClickMode;
+  }, [mapClickMode]);
+
+  // Auto-expand card when switching to fullscreen map on mobile, collapse in split mobile view
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setIsBottomCardMinimized(!fullScreenMobile);
     }
-  }, []);
+  }, [fullScreenMobile]);
 
   // Initialize Map safely (only once on mount)
   useEffect(() => {
@@ -153,7 +165,6 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
       return;
     }
 
-    // Clean any prior Leaflet ID in DOM to prevent "Map container is already initialized"
     if ((mapContainerRef.current as any)._leaflet_id) {
       delete (mapContainerRef.current as any)._leaflet_id;
     }
@@ -180,6 +191,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
     tileLayerRef.current = tl;
     savedLayerGroupRef.current = L.layerGroup().addTo(map);
     activeLayerGroupRef.current = L.layerGroup().addTo(map);
+    userLocationGroupRef.current = L.layerGroup().addTo(map);
 
     map.on('mousemove', (e: L.LeafletMouseEvent) => {
       setCursorCoords({
@@ -192,12 +204,12 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
       setCurrentZoom(map.getZoom());
     });
 
-    // Map Click Handler: ALWAYS queries coordinate when clicked!
+    // Map Click Handler: queries coordinate when mapClickMode is enabled
     map.on('click', (e: L.LeafletMouseEvent) => {
+      if (!mapClickModeRef.current) return;
       const lat = e.latlng.lat;
       const lng = e.latlng.lng;
 
-      // Add temporary visual ripple marker
       if (clickMarkerRef.current && mapInstanceRef.current) {
         try {
           mapInstanceRef.current.removeLayer(clickMarkerRef.current);
@@ -209,15 +221,13 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
         iconSize: [28, 28],
         iconAnchor: [14, 14],
       });
-      clickMarkerRef.current = L.marker([lat, lng], { icon: rippleIcon }).addTo(map);
+      clickMarkerRef.current = L.marker([lat, lng], { icon: rippleIcon, interactive: false }).addTo(map);
 
-      // Execute query callback
       onMapCoordQueryRef.current(lat, lng);
     });
 
     mapInstanceRef.current = map;
 
-    // Invalidate size on timers to ensure tile rendering even in complex flexbox
     const timer1 = setTimeout(() => map.invalidateSize(), 60);
     const timer2 = setTimeout(() => map.invalidateSize(), 300);
     const timer3 = setTimeout(() => map.invalidateSize(), 1000);
@@ -249,7 +259,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
         mapInstanceRef.current = null;
       }
     };
-  }, []); // Run once on mount!
+  }, []);
 
   // Base Layer Switch
   useEffect(() => {
@@ -271,8 +281,50 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !flyToCenter) return;
-    map.flyTo([flyToCenter.lat, flyToCenter.lng], flyToCenter.zoom, { duration: 0.8 });
+    map.flyTo([flyToCenter.lat, flyToCenter.lng], flyToCenter.zoom, { duration: 0.75 });
   }, [flyToCenter]);
+
+  // Render Live Browser GPS User Location Dot + Accuracy Circle
+  useEffect(() => {
+    const group = userLocationGroupRef.current;
+    if (!group) return;
+    try {
+      group.clearLayers();
+    } catch {}
+    if (!userLocation) return;
+
+    const { lat, lng, accuracy } = userLocation;
+    const visualRadius = Math.min(Math.max(accuracy || 15, 8), 300);
+
+    L.circle([lat, lng], {
+      radius: visualRadius,
+      color: '#2563eb',
+      weight: 1.5,
+      opacity: 0.45,
+      fillColor: '#3b82f6',
+      fillOpacity: 0.14,
+      interactive: false,
+    }).addTo(group);
+
+    const gpsIcon = L.divIcon({
+      className: 'tkgm-user-gps-wrapper',
+      html: '<div class="tkgm-user-gps-marker"><div class="tkgm-user-gps-halo"></div><div class="tkgm-user-gps-dot"></div></div>',
+      iconSize: [22, 22],
+      iconAnchor: [11, 11],
+    });
+
+    const marker = L.marker([lat, lng], {
+      icon: gpsIcon,
+      zIndexOffset: 900,
+    });
+    const accLabel = accuracy ? ` (±${Math.round(accuracy)} m)` : '';
+    marker.bindTooltip(`Konumunuz${accLabel}`, {
+      direction: 'top',
+      offset: [0, -10],
+      className: 'tkgm-vertex-label',
+    });
+    marker.addTo(group);
+  }, [userLocation]);
 
   // Render Active Parcel Polygon & Vertices
   useEffect(() => {
@@ -286,7 +338,6 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
 
     if (!activeParcel || !activeParcel.geometry) return;
 
-    // Remove temporary click marker once parcel is drawn
     if (clickMarkerRef.current) {
       try {
         map.removeLayer(clickMarkerRef.current);
@@ -301,7 +352,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
           weight: 3.5,
           opacity: 1,
           fillColor: '#38bdf8',
-          fillOpacity: 0.38,
+          fillOpacity: 0.36,
         },
       });
 
@@ -311,12 +362,11 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
 
       const popupHtml = `
         <div class="p-3.5 text-slate-900 font-sans">
-          <div class="text-[11px] font-bold uppercase tracking-wider text-blue-600 mb-1">
+          <div class="text-[11px] font-semibold text-blue-600 mb-1">
             ${props.ilAd || 'İSTANBUL'} · ${props.ilceAd || ''} · ${props.mahalleAd || ''}
           </div>
-          <div class="text-base font-extrabold font-mono text-slate-900 mb-2 flex items-center justify-between">
-            <span>Ada ${props.adaNo || '-'} / Parsel ${props.parselNo || '-'}</span>
-            <span class="text-xs font-semibold px-2 py-0.5 bg-blue-100 text-blue-800 rounded-full font-sans">${props.nitelik || 'Arsa'}</span>
+          <div class="text-sm font-bold font-mono text-slate-900 mb-2">
+            Ada ${props.adaNo || '-'} / Parsel ${props.parselNo || '-'}
           </div>
           <div class="grid grid-cols-2 gap-2 pt-2 pb-2 border-t border-slate-200 text-xs">
             <div>
@@ -329,21 +379,21 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
             </div>
             <div>
               <span class="text-slate-500 block text-[10px] font-medium">Zemin Sınıfı</span>
-              <span class="font-semibold text-amber-600 text-xs">${props.jeoteknik?.zeminSinifi ? props.jeoteknik.zeminSinifi.split(' ')[0] : 'ZC'}</span>
+              <span class="font-semibold text-amber-700 text-xs">${props.jeoteknik?.zeminSinifi ? props.jeoteknik.zeminSinifi.split(' ')[0] : 'ZC'}</span>
             </div>
             <div>
               <span class="text-slate-500 block text-[10px] font-medium">Deprem PGA</span>
-              <span class="font-mono font-semibold text-rose-600 text-xs">${props.jeoteknik?.pgaIvm || '0.40g'}</span>
+              <span class="font-mono font-semibold text-rose-700 text-xs">${props.jeoteknik?.pgaIvm || '0.40g'}</span>
             </div>
           </div>
-          <div class="mt-2 pt-2 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
-            <span>Koordinat: ${mLat.toFixed(4)}, ${mLng.toFixed(4)}</span>
-            ${props.kaynak === 'TKGM-IBB-Canli' || props.kaynak === 'TKGM-Canli' ? '<span class="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">Canlı CBS</span>' : ''}
+          <div class="mt-2 pt-2 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500 font-mono">
+            <span>${mLat.toFixed(5)}, ${mLng.toFixed(5)}</span>
+            <span class="text-emerald-700 font-sans font-semibold">Canlı TKGM</span>
           </div>
-          <div class="mt-2 pt-2 border-t border-slate-200 grid grid-cols-3 gap-1 text-center text-[10px] font-bold">
-            <a href="${props.tkgmUrl || `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${mLat}/${mLng}`}" target="_blank" rel="noopener noreferrer" class="py-1 px-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded transition-colors">TKGM ↗</a>
-            <a href="${props.kentRehberiUrl || `https://harita.istanbul/?c=${mLng},${mLat}&z=19`}" target="_blank" rel="noopener noreferrer" class="py-1 px-1 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 rounded transition-colors">Kent Rehberi ↗</a>
-            <a href="${props.eplanUrl || 'https://planaski.ibb.gov.tr/'}" target="_blank" rel="noopener noreferrer" class="py-1 px-1 bg-amber-50 text-amber-800 hover:bg-amber-100 rounded transition-colors">E-Plan ↗</a>
+          <div class="mt-2 pt-2 border-t border-slate-200 grid grid-cols-3 gap-1 text-center text-[11px] font-semibold">
+            <a href="${props.tkgmUrl || `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${mLat}/${mLng}`}" target="_blank" rel="noopener noreferrer" class="py-1.5 px-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded transition-colors">TKGM ↗</a>
+            <a href="${props.kentRehberiUrl || `https://harita.istanbul/?c=${mLng},${mLat}&z=19`}" target="_blank" rel="noopener noreferrer" class="py-1.5 px-1 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 rounded transition-colors">Kent Rehberi ↗</a>
+            <a href="${props.eplanUrl || 'https://planaski.ibb.gov.tr/'}" target="_blank" rel="noopener noreferrer" class="py-1.5 px-1 bg-amber-50 text-amber-800 hover:bg-amber-100 rounded transition-colors">E-Plan ↗</a>
           </div>
         </div>
       `;
@@ -351,11 +401,10 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
       geoJsonLayer.bindPopup(popupHtml);
       geoJsonLayer.addTo(group);
 
-      // Center Label Marker (auto-sized pill centered via CSS transform)
+      // Center Label Marker (clean, auto-sized, zero decorative pulsing dots)
       const centerIcon = L.divIcon({
         className: 'custom-parcel-center',
         html: `<div class="tkgm-parcel-center-label">
-          <span class="w-2 h-2 rounded-full bg-sky-400 shrink-0 animate-ping"></span>
           <span>Ada ${props.adaNo || '-'} / Parsel ${props.parselNo || '-'} · ${props.alanFormatted || ''}</span>
         </div>`,
         iconSize: [0, 0],
@@ -388,7 +437,6 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
         });
       }
 
-      // Zoom into parcel bounds closely so exact parcel boundaries align with buildings
       const bounds = geoJsonLayer.getBounds();
       if (bounds && typeof bounds.isValid === 'function' && bounds.isValid()) {
         map.flyToBounds(bounds, { padding: [55, 55], maxZoom: 19, duration: 0.7 });
@@ -398,7 +446,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
     }
   }, [activeParcel, showVertices]);
 
-  // Clear temporary click ripple marker once query finishes (even if point had no parcel)
+  // Clear temporary click ripple marker once query finishes
   useEffect(() => {
     if (!isLoading && clickMarkerRef.current && mapInstanceRef.current) {
       try {
@@ -408,7 +456,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
     }
   }, [isLoading]);
 
-  // Render Saved / Favorite Parcels on Map
+  // Render Saved / Favorite Parcels on Map (with stopPropagation so clicking doesn't fire coordinate query)
   useEffect(() => {
     const group = savedLayerGroupRef.current;
     if (!group) return;
@@ -430,7 +478,10 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
             fillOpacity: 0.22,
           },
         });
-        layer.on('click', () => onSelectSavedParcel(item.feature));
+        layer.on('click', (e: L.LeafletMouseEvent) => {
+          L.DomEvent.stopPropagation(e);
+          onSelectSavedParcel(item.feature);
+        });
         const p = item.feature.properties || {};
         layer.bindTooltip(
           `${p.mahalleAd || ''} Ada ${p.adaNo || ''} / Parsel ${p.parselNo || ''} (${p.alanFormatted || ''})`,
@@ -444,26 +495,24 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
   }, [savedParcels, showAllSavedOnMap, activeParcel, onSelectSavedParcel]);
 
   return (
-    <div className="relative w-full h-full min-h-[420px] overflow-hidden bg-slate-950 flex flex-col select-none">
-      {/* Real Functional Leaflet Map Container with explicit 100% dimensions */}
+    <div className="relative w-full h-full min-h-[300px] overflow-hidden bg-slate-950 flex flex-col select-none">
+      {/* Real Functional Leaflet Map Container */}
       <div
         id="tkgm-cbs-leaflet-container"
         ref={mapContainerRef}
-        className="w-full h-full flex-1 z-0 outline-none"
-        style={{ width: '100%', height: '100%', minHeight: '350px' }}
+        className={`w-full h-full flex-1 z-0 outline-none ${mapClickMode ? 'cursor-crosshair' : 'cursor-grab'}`}
       />
 
-      {/* Loading overlay when querying coordinate */}
-      {isLoading && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[600] px-4 py-2 bg-slate-900/90 text-white text-xs font-semibold rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 border border-slate-700 animate-pulse">
-          <div className="w-3.5 h-3.5 border-2 border-blue-400 border-t-transparent rounded-full animate-spin" />
-          <span>Kadastro & Parsel Verisi Çözümleniyor...</span>
+      {/* Loading banner when querying parcel or GPS */}
+      {(isLoading || isLocating) && (
+        <div className="absolute top-16 lg:top-4 left-1/2 -translate-x-1/2 z-[600] px-3.5 py-2 bg-slate-900/95 text-white text-xs font-semibold rounded-xl shadow-2xl backdrop-blur-md flex items-center gap-2 border border-slate-700 whitespace-nowrap">
+          <div className="w-3.5 h-3.5 border-2 border-sky-400 border-t-transparent rounded-full animate-spin shrink-0" />
+          <span>{isLocating ? 'GPS Konumunuz Alınıyor...' : 'TKGM Parsel Verisi Sorgulanıyor...'}</span>
         </div>
       )}
 
-      {/* Floating Map Instructions / Click Mode Banner */}
+      {/* Top Left Floating Controls: Base Layer Switcher + Mobile Fullscreen */}
       <div className="absolute top-3 left-3 right-16 lg:right-auto z-[500] flex flex-wrap items-center gap-2 pointer-events-auto">
-        {/* Layer Switcher */}
         <div className="flex items-center gap-1 p-1 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-xl shadow-xl max-w-full overflow-x-auto">
           {(Object.keys(TILE_LAYERS) as MapBaseLayer[]).map((key) => (
             <button
@@ -481,33 +530,42 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
           ))}
         </div>
 
-        {/* Map Click Helper Badge */}
-        <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 bg-slate-900/90 backdrop-blur-md border border-slate-700/80 text-sky-400 text-xs font-medium rounded-xl shadow-xl">
-          <MousePointerClick className="w-3.5 h-3.5" />
-          <span>Haritada parsele tıkla & sorgula</span>
-        </div>
+        {/* Click-to-Query vs Pan Mode Toggle */}
+        <button
+          type="button"
+          onClick={onToggleMapClickMode}
+          className={`hidden sm:flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl border shadow-xl backdrop-blur-md transition-colors whitespace-nowrap shrink-0 ${
+            mapClickMode
+              ? 'bg-slate-900/90 border-sky-500/50 text-sky-300 hover:bg-slate-800'
+              : 'bg-slate-900/90 border-slate-700/80 text-slate-300 hover:text-white'
+          }`}
+          title={mapClickMode ? 'Haritada dokunarak sorgulama açık' : 'Yalnızca harita kaydırma modu'}
+        >
+          {mapClickMode ? <MousePointerClick className="w-3.5 h-3.5" /> : <Hand className="w-3.5 h-3.5" />}
+          <span>{mapClickMode ? 'Dokun & Sorgula' : 'Gezinme Modu'}</span>
+        </button>
 
-        {/* Mobile Fullscreen toggle if available */}
+        {/* Mobile Fullscreen toggle */}
         {onToggleFullScreenMobile && (
           <button
             type="button"
             onClick={onToggleFullScreenMobile}
-            className="lg:hidden flex items-center gap-1 px-2.5 py-1.5 bg-blue-600 text-white text-xs font-semibold rounded-xl shadow-xl transition-colors hover:bg-blue-700"
+            className="lg:hidden flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 text-white text-xs font-semibold rounded-xl shadow-xl transition-colors hover:bg-blue-700 whitespace-nowrap shrink-0"
           >
-            <Maximize2 className="w-3.5 h-3.5" />
-            <span>{fullScreenMobile ? 'Bölünmüş Ekran' : 'Tam Harita'}</span>
+            {fullScreenMobile ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            <span>{fullScreenMobile ? 'Bölünmüş' : 'Tam Harita'}</span>
           </button>
         )}
       </div>
 
-      {/* Right Map Action Controls */}
+      {/* Right Map Action Controls (touch-friendly >= 40px targets) */}
       <div className="absolute top-3 right-3 z-[500] flex flex-col gap-1.5 pointer-events-auto">
         {/* Zoom In / Out */}
         <div className="flex flex-col bg-slate-900/90 backdrop-blur-md border border-slate-700/80 rounded-xl overflow-hidden shadow-xl">
           <button
             type="button"
             onClick={() => mapInstanceRef.current?.zoomIn()}
-            className="p-2.5 text-slate-200 hover:bg-slate-800 transition-colors border-b border-slate-800"
+            className="w-10 h-10 flex items-center justify-center text-slate-200 hover:bg-slate-800 transition-colors border-b border-slate-800"
             aria-label="Yakınlaştır"
             title="Yakınlaştır (+)"
           >
@@ -516,13 +574,33 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
           <button
             type="button"
             onClick={() => mapInstanceRef.current?.zoomOut()}
-            className="p-2.5 text-slate-200 hover:bg-slate-800 transition-colors"
+            className="w-10 h-10 flex items-center justify-center text-slate-200 hover:bg-slate-800 transition-colors"
             aria-label="Uzaklaştır"
             title="Uzaklaştır (-)"
           >
             <Minus className="w-4 h-4" />
           </button>
         </div>
+
+        {/* GPS Locate Me Button */}
+        <button
+          type="button"
+          onClick={onLocateUser}
+          disabled={isLocating}
+          className={`w-10 h-10 flex items-center justify-center rounded-xl border transition-colors shadow-xl backdrop-blur-md ${
+            userLocation
+              ? 'bg-blue-600 text-white border-blue-400/60 hover:bg-blue-500'
+              : 'bg-slate-900/90 text-sky-400 border-slate-700/80 hover:bg-slate-800 hover:text-white'
+          }`}
+          title="Konumumu Bul ve Parseli Sorgula"
+          aria-label="Konumumu Bul"
+        >
+          {isLocating ? (
+            <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+          ) : (
+            <LocateFixed className="w-4 h-4" />
+          )}
+        </button>
 
         {/* Focus to Active Parcel */}
         {activeParcel && (
@@ -533,11 +611,11 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
               if (!map) return;
               const tmp = L.geoJSON(activeParcel);
               const b = tmp.getBounds();
-              if (b.isValid()) map.flyToBounds(b, { padding: [60, 60], maxZoom: 18 });
+              if (b.isValid()) map.flyToBounds(b, { padding: [55, 55], maxZoom: 19, duration: 0.65 });
             }}
-            className="p-2.5 bg-blue-600 text-white rounded-xl shadow-xl hover:bg-blue-500 transition-colors"
-            title="Parsele Odaklan"
-            aria-label="Parsele Odaklan"
+            className="w-10 h-10 flex items-center justify-center bg-slate-900/90 text-slate-100 border border-slate-700/80 rounded-xl shadow-xl hover:bg-slate-800 transition-colors backdrop-blur-md"
+            title="Aktif Parsele Odaklan"
+            aria-label="Aktif Parsele Odaklan"
           >
             <Maximize2 className="w-4 h-4" />
           </button>
@@ -547,12 +625,13 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
         <button
           type="button"
           onClick={() => setShowVertices((v) => !v)}
-          className={`p-2.5 rounded-xl border transition-colors shadow-xl backdrop-blur-md ${
+          className={`w-10 h-10 flex items-center justify-center rounded-xl border transition-colors shadow-xl backdrop-blur-md ${
             showVertices
               ? 'bg-slate-900/90 text-amber-400 border-amber-500/50'
               : 'bg-slate-900/90 text-slate-400 border-slate-700/80'
           }`}
-          title={showVertices ? 'Köşe Koordinatlarını Gizle' : 'Köşe Koordinatlarını Göster (K1..Kn)'}
+          title={showVertices ? 'Köşe Noktalarını Gizle' : 'Köşe Noktalarını Göster (K1..Kn)'}
+          aria-label="Köşe Noktaları"
         >
           <Crosshair className="w-4 h-4" />
         </button>
@@ -561,41 +640,48 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
         <button
           type="button"
           onClick={onToggleShowAllSaved}
-          className={`p-2.5 rounded-xl border transition-colors shadow-xl backdrop-blur-md ${
+          className={`w-10 h-10 flex items-center justify-center rounded-xl border transition-colors shadow-xl backdrop-blur-md ${
             showAllSavedOnMap
               ? 'bg-slate-900/90 text-amber-400 border-amber-500/50'
               : 'bg-slate-900/90 text-slate-400 border-slate-700/80'
           }`}
-          title={showAllSavedOnMap ? 'Kayıtlı Parselleri Gizle' : 'Kayıtlı Parselleri Haritada Göster'}
+          title={showAllSavedOnMap ? 'Kayıtlı Parselleri Gizle' : 'Kayıtlı Parselleri Göster'}
+          aria-label="Kayıtlı Parseller"
         >
           {showAllSavedOnMap ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
         </button>
       </div>
 
-      {/* Floating Active Parcel Bottom Info Card (Essential for Mobile & Desktop GIS) */}
+      {/* Collapsible Floating Active Parcel Bottom Info Card */}
       {activeParcel && (
         <div className="absolute bottom-3 left-3 right-3 lg:left-4 lg:right-auto lg:max-w-md z-[500] pointer-events-auto">
-          <div className="bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl p-3.5 shadow-2xl text-slate-900 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
+          <div className="bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl p-3 shadow-2xl text-slate-900">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setIsBottomCardMinimized((v) => !v)}
+                className="min-w-0 flex-1 text-left"
+              >
                 <div className="text-[11px] font-semibold text-blue-600 truncate">
                   {activeParcel.properties.ilAd} · {activeParcel.properties.ilceAd} · {activeParcel.properties.mahalleAd}
                 </div>
-                <div className="text-sm font-bold font-mono text-slate-900 flex items-center gap-2">
-                  <span>Ada {activeParcel.properties.adaNo} / Parsel {activeParcel.properties.parselNo}</span>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 bg-blue-50 text-blue-700 rounded-lg">
-                    {activeParcel.properties.alanFormatted}
+                <div className="text-sm font-bold font-mono tabular-nums text-slate-900 flex items-center gap-2">
+                  <span className="truncate">
+                    Ada {activeParcel.properties.adaNo} / Parsel {activeParcel.properties.parselNo}
                   </span>
+                  <span className="text-slate-300 font-sans" aria-hidden="true">·</span>
+                  <span className="text-blue-700 shrink-0">{activeParcel.properties.alanFormatted}</span>
                 </div>
-              </div>
+              </button>
 
               <div className="flex items-center gap-1 shrink-0">
                 {onToggleFavorite && (
                   <button
                     type="button"
                     onClick={() => onToggleFavorite(activeParcel)}
-                    className="p-1.5 text-slate-400 hover:text-amber-500 rounded-lg hover:bg-slate-100 transition-colors"
+                    className="w-8 h-8 flex items-center justify-center text-slate-400 hover:text-amber-500 rounded-lg hover:bg-slate-100 transition-colors"
                     title="Favoriye Ekle / Çıkar"
+                    aria-label="Favori"
                   >
                     <Star className={`w-4 h-4 ${isFavorite ? 'fill-amber-500 text-amber-500' : ''}`} />
                   </button>
@@ -603,113 +689,132 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
                 <button
                   type="button"
                   onClick={() => exportAsGeoJSON(activeParcel)}
-                  className="p-1.5 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-slate-100 transition-colors"
+                  className="w-8 h-8 flex items-center justify-center text-slate-400 hover:text-blue-600 rounded-lg hover:bg-slate-100 transition-colors"
                   title="GeoJSON İndir"
+                  aria-label="GeoJSON İndir"
                 >
                   <Download className="w-4 h-4" />
                 </button>
-              </div>
-            </div>
-
-            {/* Quick Metrics Bar */}
-            <div className="grid grid-cols-3 gap-2 p-2 bg-slate-50 rounded-xl text-center border border-slate-100 text-xs">
-              <div>
-                <div className="text-[10px] text-slate-500 font-medium">Nitelik</div>
-                <div className="font-semibold text-slate-900 truncate">{activeParcel.properties.nitelik || 'Arsa'}</div>
-              </div>
-              <div>
-                <div className="text-[10px] text-slate-500 font-medium">Zemin Sınıfı</div>
-                <div className="font-bold text-amber-700">
-                  {activeParcel.properties.jeoteknik?.zeminSinifi ? activeParcel.properties.jeoteknik.zeminSinifi.split(' ')[0] : 'ZC'}
-                </div>
-              </div>
-              <div>
-                <div className="text-[10px] text-slate-500 font-medium">Köşe Noktaları</div>
-                <div className="font-mono font-semibold text-slate-900">
-                  {activeParcel.properties.koseKoordinatlari?.length || 4} Nokta
-                </div>
-              </div>
-            </div>
-
-            {/* External Official Portals Bar */}
-            <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-slate-100 text-center text-[10px] font-bold">
-              <a
-                href={activeParcel.properties.tkgmUrl || `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${activeParcel.properties.merkezEnlem}/${activeParcel.properties.merkezBoylam}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="py-1 px-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded-lg transition-colors flex items-center justify-center gap-1"
-                title="Resmi TKGM Parsel Sorgu Sayfasında Doğrula"
-              >
-                <span>TKGM</span>
-                <ExternalLink className="w-2.5 h-2.5" />
-              </a>
-              <a
-                href={activeParcel.properties.kentRehberiUrl || `https://harita.istanbul/?c=${activeParcel.properties.merkezBoylam},${activeParcel.properties.merkezEnlem}&z=19`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="py-1 px-1.5 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 rounded-lg transition-colors flex items-center justify-center gap-1"
-                title="İBB Şehir Haritası ve Kent Rehberinde Aç"
-              >
-                <span>Kent Rehberi</span>
-                <ExternalLink className="w-2.5 h-2.5" />
-              </a>
-              <a
-                href={activeParcel.properties.eplanUrl || 'https://planaski.ibb.gov.tr/'}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="py-1 px-1.5 bg-amber-50 text-amber-800 hover:bg-amber-100 rounded-lg transition-colors flex items-center justify-center gap-1"
-                title="İBB E-Plan İmar Durumu ve Plan Askı Portalını Aç"
-              >
-                <span>E-Plan</span>
-                <ExternalLink className="w-2.5 h-2.5" />
-              </a>
-            </div>
-
-            {/* Bottom Actions for Contractors */}
-            <div className="flex items-center gap-2 pt-0.5">
-              {onOpenContractorModal && (
                 <button
                   type="button"
-                  onClick={onOpenContractorModal}
-                  className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition-colors whitespace-nowrap"
+                  onClick={() => setIsBottomCardMinimized((v) => !v)}
+                  className="w-8 h-8 flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors"
+                  title={isBottomCardMinimized ? 'Kartı Genişlet' : 'Kartı Daralt'}
+                  aria-label={isBottomCardMinimized ? 'Kartı Genişlet' : 'Kartı Daralt'}
                 >
-                  <Calculator className="w-3.5 h-3.5" />
-                  <span>İmar & Fizibilite Hesabı</span>
+                  {isBottomCardMinimized ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                 </button>
-              )}
-              {onOpenDetails && (
-                <button
-                  type="button"
-                  onClick={onOpenDetails}
-                  className="px-3 py-2 text-xs font-medium text-slate-700 hover:text-slate-950 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap"
-                >
-                  <span>Zemin Analizi</span>
-                </button>
-              )}
-              <a
-                href={`https://www.google.com/maps/dir/?api=1&destination=${activeParcel.properties.merkezEnlem},${activeParcel.properties.merkezBoylam}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-2 text-slate-500 hover:text-blue-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
-                title="Google Haritalar ile Yol Tarifi Al"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
+              </div>
             </div>
+
+            {!isBottomCardMinimized && (
+              <div className="mt-3 space-y-2.5">
+                {/* Quick Metrics Row */}
+                <div className="grid grid-cols-3 gap-2 py-2 border-y border-slate-100 text-center text-xs">
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-slate-500 font-medium">Nitelik</div>
+                    <div className="font-semibold text-slate-900 truncate">{activeParcel.properties.nitelik || 'Arsa'}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 font-medium">Zemin Sınıfı</div>
+                    <div className="font-bold text-amber-700 font-mono">
+                      {activeParcel.properties.jeoteknik?.zeminSinifi
+                        ? activeParcel.properties.jeoteknik.zeminSinifi.split(' ')[0]
+                        : 'ZC'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-500 font-medium">Köşe / Çevre</div>
+                    <div className="font-mono tabular-nums font-semibold text-slate-900">
+                      {activeParcel.properties.koseKoordinatlari?.length || 4} ·{' '}
+                      {Math.round(activeParcel.properties.cevreUzunlugu || 0)}m
+                    </div>
+                  </div>
+                </div>
+
+                {/* External Official Portals Bar */}
+                <div className="grid grid-cols-3 gap-1.5 text-center text-[11px] font-semibold">
+                  <a
+                    href={
+                      activeParcel.properties.tkgmUrl ||
+                      `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${activeParcel.properties.merkezEnlem}/${activeParcel.properties.merkezBoylam}`
+                    }
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-1.5 px-2 bg-slate-50 hover:bg-blue-50 border border-slate-200 text-slate-700 hover:text-blue-700 rounded-lg transition-colors flex items-center justify-center gap-1 whitespace-nowrap"
+                  >
+                    <span>TKGM</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                  <a
+                    href={
+                      activeParcel.properties.kentRehberiUrl ||
+                      `https://harita.istanbul/?c=${activeParcel.properties.merkezBoylam},${activeParcel.properties.merkezEnlem}&z=19`
+                    }
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-1.5 px-2 bg-slate-50 hover:bg-emerald-50 border border-slate-200 text-slate-700 hover:text-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-1 whitespace-nowrap"
+                  >
+                    <span>Kent Rehberi</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                  <a
+                    href={activeParcel.properties.eplanUrl || 'https://planaski.ibb.gov.tr/'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="py-1.5 px-2 bg-slate-50 hover:bg-amber-50 border border-slate-200 text-slate-700 hover:text-amber-700 rounded-lg transition-colors flex items-center justify-center gap-1 whitespace-nowrap"
+                  >
+                    <span>E-Plan</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                </div>
+
+                {/* Bottom Actions */}
+                <div className="flex items-center gap-2 pt-0.5">
+                  {onOpenContractorModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenContractorModal}
+                      className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition-colors whitespace-nowrap"
+                    >
+                      <Calculator className="w-3.5 h-3.5" />
+                      <span>İmar & Fizibilite</span>
+                    </button>
+                  )}
+                  {onOpenDetails && (
+                    <button
+                      type="button"
+                      onClick={onOpenDetails}
+                      className="px-3 py-2 text-xs font-semibold text-slate-700 hover:text-slate-950 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap"
+                    >
+                      <span>Zemin Analizi</span>
+                    </button>
+                  )}
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${activeParcel.properties.merkezEnlem},${activeParcel.properties.merkezBoylam}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-9 h-9 flex items-center justify-center text-slate-600 hover:text-blue-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors shrink-0"
+                    title="Google Haritalar ile Yol Tarifi Al"
+                    aria-label="Yol Tarifi"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                  </a>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Floating Bottom Status Bar: Coordinates and Zoom Level */}
-      <div className="absolute bottom-2 right-2 z-[450] hidden sm:flex items-center gap-2 px-3 py-1 bg-slate-900/85 backdrop-blur-md border border-slate-700/60 rounded-xl text-[10px] font-mono text-slate-300 pointer-events-none shadow-lg">
-        <div className="flex items-center gap-1">
-          <Compass className="w-3 h-3 text-sky-400" />
-          <span>Enlem: {cursorCoords.lat.toFixed(5)}</span>
-        </div>
-        <span>·</span>
-        <div>Boylam: {cursorCoords.lng.toFixed(5)}</div>
-        <span>·</span>
-        <div className="text-slate-400">Zoom: {currentZoom}</div>
+      {/* Desktop Coordinate Readout */}
+      <div className="absolute bottom-2 right-2 z-[450] hidden sm:flex items-center gap-2 px-3 py-1 bg-slate-900/85 backdrop-blur-md border border-slate-700/60 rounded-lg text-[11px] font-mono tabular-nums text-slate-300 pointer-events-none shadow-lg">
+        <Compass className="w-3 h-3 text-sky-400" />
+        <span>
+          {cursorCoords.lat.toFixed(5)}, {cursorCoords.lng.toFixed(5)}
+        </span>
+        <span className="text-slate-500">·</span>
+        <span className="text-slate-400">Z{currentZoom}</span>
       </div>
     </div>
   );

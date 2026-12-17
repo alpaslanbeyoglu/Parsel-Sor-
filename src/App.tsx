@@ -1,9 +1,8 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   Search,
   Star,
   History,
-  Compass,
   Code2,
   X,
   AlertCircle,
@@ -13,11 +12,8 @@ import {
   Calculator,
   Building2,
   MapPin,
-  Sparkles,
   FileText,
-  Maximize2,
-  Minimize2,
-  Layers,
+  LocateFixed,
 } from 'lucide-react';
 import type {
   AdminUnit,
@@ -25,6 +21,7 @@ import type {
   SavedParcelItem,
   ToastMessage,
   ContractorParams,
+  UserLocation,
 } from './types/parcel';
 import {
   fetchIller,
@@ -34,7 +31,6 @@ import {
   queryParcelByCoordinate,
   loadSavedParcels,
   saveParcelsToStorage,
-  exportAsGeoJSON,
 } from './services/tkgmService';
 import { ParcelMap } from './components/ParcelMap';
 import { ParcelDetailsPanel } from './components/ParcelDetailsPanel';
@@ -80,22 +76,26 @@ const ISTANBUL_CONTRACTOR_PRESETS = [
   },
 ];
 
+function isWithinTurkeyBounds(lat: number, lng: number): boolean {
+  return lat >= 35.5 && lat <= 42.5 && lng >= 25.5 && lng <= 45.0;
+}
+
 export function App() {
-  // Mobile / Responsive Navigation State
+  // Navigation & Modal State
   const [activeTab, setActiveTab] = useState<'sorgu' | 'detay' | 'favoriler' | 'gecmis'>('sorgu');
   const [fullScreenMobileMap, setFullScreenMobileMap] = useState<boolean>(false);
   const [inquiryMode, setInquiryMode] = useState<'idari' | 'koordinat'>('idari');
   const [showArchitectureModal, setShowArchitectureModal] = useState<boolean>(false);
   const [showContractorModal, setShowContractorModal] = useState<boolean>(false);
 
-  // Admin Hierarchy State (Istanbul European side default)
+  // Admin Hierarchy State
   const [iller, setIller] = useState<AdminUnit[]>([]);
   const [ilceler, setIlceler] = useState<AdminUnit[]>([]);
   const [mahalleler, setMahalleler] = useState<AdminUnit[]>([]);
 
-  const [selectedIlId, setSelectedIlId] = useState<number>(341); // Istanbul Avrupa default
-  const [selectedIlceId, setSelectedIlceId] = useState<number>(34116); // Fatih default
-  const [selectedMahalleId, setSelectedMahalleId] = useState<number>(125033); // Sultanahmet default
+  const [selectedIlId, setSelectedIlId] = useState<number>(341);
+  const [selectedIlceId, setSelectedIlceId] = useState<number>(34116);
+  const [selectedMahalleId, setSelectedMahalleId] = useState<number>(125033);
   const [adaNo, setAdaNo] = useState<string>('89');
   const [parselNo, setParselNo] = useState<string>('3');
 
@@ -103,23 +103,43 @@ export function App() {
   const [latInput, setLatInput] = useState<string>('41.009200');
   const [lngInput, setLngInput] = useState<string>('28.948100');
 
-  // Map & Parcel Data State
+  // Map, GPS & Parcel Data State
   const [activeParcel, setActiveParcel] = useState<ParcelFeature | null>(null);
   const [savedParcels, setSavedParcels] = useState<SavedParcelItem[]>([]);
   const [showAllSavedOnMap, setShowAllSavedOnMap] = useState<boolean>(true);
   const [mapClickMode, setMapClickMode] = useState<boolean>(true);
   const [flyToCenter, setFlyToCenter] = useState<{ lat: number; lng: number; zoom: number } | null>(null);
+  const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
+  const [isLocating, setIsLocating] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   // Toast Notifications
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Close guide modal on Escape
+  useEffect(() => {
+    if (!showArchitectureModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowArchitectureModal(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showArchitectureModal]);
 
   const addToast = useCallback((type: ToastMessage['type'], title: string, description: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [...prev.slice(-2), { id, type, title, description }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4000);
+    }, 4200);
   }, []);
 
   const recordQueriedParcel = useCallback(
@@ -154,63 +174,166 @@ export function App() {
     []
   );
 
-  // Initialize data and load initial parcel for immediate map visualization
+  // Fallback loader used only if initial browser geolocation is denied/unavailable
+  const loadFallbackInitialParcel = useCallback(
+    async (existingSaved: SavedParcelItem[]) => {
+      if (!mountedRef.current) return;
+      if (existingSaved.length > 0) {
+        setActiveParcel(existingSaved[0].feature);
+        return;
+      }
+      setIsLoading(true);
+      try {
+        const firstPreset = ISTANBUL_CONTRACTOR_PRESETS[0];
+        const feat = await queryParcelByAdaParsel(firstPreset.mahalleId, firstPreset.ada, firstPreset.parsel);
+        if (!mountedRef.current) return;
+        const seeded: SavedParcelItem[] = [
+          {
+            id: feat.properties.id,
+            savedAt: new Date().toISOString(),
+            isFavorite: true,
+            customNote: firstPreset.note,
+            feature: feat,
+          },
+        ];
+        setSavedParcels(seeded);
+        saveParcelsToStorage(seeded);
+        setActiveParcel(feat);
+      } catch (seedErr) {
+        console.warn('Initial fallback parcel warning:', seedErr);
+      } finally {
+        if (mountedRef.current) setIsLoading(false);
+      }
+    },
+    []
+  );
+
+  // Browser GPS Geolocation Handler (used both on initial app open & on Locate Me button click)
+  const locateUserAndQuery = useCallback(
+    (options?: { isInitial?: boolean; existingSaved?: SavedParcelItem[] }) => {
+      const isInitial = Boolean(options?.isInitial);
+
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        if (isInitial) {
+          loadFallbackInitialParcel(options?.existingSaved || []);
+        } else {
+          addToast('error', 'Konum Desteklenmiyor', 'Tarayıcınız GPS konum servisini desteklemiyor.');
+        }
+        return;
+      }
+
+      setIsLocating(true);
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          if (!mountedRef.current) return;
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          const accuracy = Number(pos.coords.accuracy) || 20;
+
+          setUserLocation({ lat, lng, accuracy, timestamp: Date.now() });
+          setLatInput(lat.toFixed(6));
+          setLngInput(lng.toFixed(6));
+          setFlyToCenter({ lat, lng, zoom: 17 });
+          setIsLocating(false);
+
+          if (!isWithinTurkeyBounds(lat, lng)) {
+            if (!isInitial) {
+              addToast(
+                'info',
+                'Konumunuz İşaretlendi',
+                'Konumunuz Türkiye sınırları dışında görünüyor; haritada konumunuza gidildi.'
+              );
+            } else if (options?.existingSaved && options.existingSaved.length > 0) {
+              setActiveParcel(options.existingSaved[0].feature);
+            }
+            return;
+          }
+
+          setIsLoading(true);
+          try {
+            const feature = await queryParcelByCoordinate(lat, lng);
+            if (!mountedRef.current) return;
+            setActiveParcel(feature);
+            setAdaNo(feature.properties.adaNo);
+            setParselNo(feature.properties.parselNo);
+            recordQueriedParcel(feature);
+            addToast(
+              'success',
+              'Konumunuzdaki Parsel Bulundu',
+              `${feature.properties.ilceAd} · ${feature.properties.mahalleAd} · Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo}`
+            );
+          } catch {
+            if (!mountedRef.current) return;
+            addToast(
+              'info',
+              'Konumunuz Haritada Açıldı',
+              'Bulunduğunuz noktada kayıtlı parsel yok (yol/boşluk olabilir). Yakındaki bir parsele dokunarak sorgulayabilirsiniz.'
+            );
+          } finally {
+            if (mountedRef.current) setIsLoading(false);
+          }
+        },
+        (geoErr) => {
+          if (!mountedRef.current) return;
+          setIsLocating(false);
+
+          if (isInitial) {
+            loadFallbackInitialParcel(options?.existingSaved || []);
+            if (geoErr.code === geoErr.PERMISSION_DENIED) {
+              addToast(
+                'info',
+                'Konum İzni Verilmedi',
+                'Varsayılan İstanbul haritası açıldı. Konumunuzu kullanmak için sağdaki GPS butonuna dokunabilirsiniz.'
+              );
+            }
+            return;
+          }
+
+          let errorMsg = 'Konum bilgisi alınamadı. Lütfen cihaz konum servisini kontrol edin.';
+          if (geoErr.code === geoErr.PERMISSION_DENIED) {
+            errorMsg = 'Tarayıcı konum izni reddedildi. Tarayıcı adres çubuğundan konum iznini açıp tekrar deneyin.';
+          } else if (geoErr.code === geoErr.TIMEOUT) {
+            errorMsg = 'GPS konum isteği zaman aşımına uğradı. Açık alanda veya tekrar deneyin.';
+          }
+          addToast('warning', 'Konum Alınamadı', errorMsg);
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: isInitial ? 7500 : 10000,
+          maximumAge: isInitial ? 60000 : 0,
+        }
+      );
+    },
+    [addToast, loadFallbackInitialParcel, recordQueriedParcel]
+  );
+
+  // Initialize provinces, saved history, and open directly from browser GPS location
   useEffect(() => {
-    let mounted = true;
+    let active = true;
     async function init() {
+      const existing = loadSavedParcels();
+      if (existing.length > 0) {
+        setSavedParcels(existing);
+      }
+
+      // Immediately start locating user on first open
+      locateUserAndQuery({ isInitial: true, existingSaved: existing });
+
       try {
         const provinces = await fetchIller();
-        if (!mounted) return;
+        if (!active) return;
         setIller(provinces);
-
-        const existing = loadSavedParcels();
-        if (existing.length > 0) {
-          setSavedParcels(existing);
-          setActiveParcel(existing[0].feature);
-        } else {
-          setIsLoading(true);
-          // Query preset immediately so map is never blank
-          try {
-            const firstPreset = ISTANBUL_CONTRACTOR_PRESETS[0];
-            const feat = await queryParcelByAdaParsel(firstPreset.mahalleId, firstPreset.ada, firstPreset.parsel);
-            if (!mounted) return;
-            const seeded: SavedParcelItem[] = [
-              {
-                id: feat.properties.id,
-                savedAt: new Date().toISOString(),
-                isFavorite: true,
-                customNote: firstPreset.note,
-                contractorParams: {
-                  emsal: 2.07,
-                  taks: 0.30,
-                  katAdeti: 6,
-                  ortalamaDaireM2: 105,
-                  insaatBirimMaliyetTL: 24000,
-                  ortalamaSatisM2TL: 65000,
-                },
-                feature: feat,
-              },
-            ];
-            setSavedParcels(seeded);
-            saveParcelsToStorage(seeded);
-            setActiveParcel(feat);
-          } catch (seedErr) {
-            console.warn('Initial seed parcel query warning:', seedErr);
-          }
-          setIsLoading(false);
-        }
       } catch (err: any) {
-        if (mounted) {
-          setIsLoading(false);
-          addToast('error', 'Bağlantı Hatası', err.message || 'Veriler yüklenemedi.');
+        if (active) {
+          addToast('error', 'Bağlantı Hatası', err.message || 'İl listesi yüklenemedi.');
         }
       }
     }
     init();
     return () => {
-      mounted = false;
+      active = false;
     };
-  }, [addToast]);
+  }, [addToast, locateUserAndQuery]);
 
   // Load Districts when selected province changes
   useEffect(() => {
@@ -263,11 +386,13 @@ export function App() {
     try {
       const feature = await queryParcelByAdaParsel(selectedMahalleId, adaNo, parselNo);
       setActiveParcel(feature);
+      setLatInput(feature.properties.merkezEnlem.toFixed(6));
+      setLngInput(feature.properties.merkezBoylam.toFixed(6));
       recordQueriedParcel(feature);
       addToast(
         'success',
         'Parsel Çizildi',
-        `${feature.properties.mahalleAd} Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo} haritada gösteriliyor.`
+        `${feature.properties.mahalleAd} Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo}`
       );
     } catch (err: any) {
       addToast('error', 'Sorgulama Hatası', err.message);
@@ -284,14 +409,16 @@ export function App() {
         setActiveParcel(feature);
         setLatInput(lat.toFixed(6));
         setLngInput(lng.toFixed(6));
+        setAdaNo(feature.properties.adaNo);
+        setParselNo(feature.properties.parselNo);
         recordQueriedParcel(feature);
         addToast(
           'success',
-          'Haritadan Parsel Tespit Edildi',
-          `${feature.properties.ilAd} / ${feature.properties.ilceAd} - Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo}`
+          'Parsel Tespit Edildi',
+          `${feature.properties.ilceAd} · ${feature.properties.mahalleAd} · Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo}`
         );
       } catch (err: any) {
-        addToast('error', 'Koordinat Hatası', err.message);
+        addToast('error', 'Koordinat Sorgusu', err.message);
       } finally {
         setIsLoading(false);
       }
@@ -301,13 +428,24 @@ export function App() {
 
   const handleCoordinateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const lat = parseFloat(latInput);
-    const lng = parseFloat(lngInput);
+    const lat = parseFloat(latInput.replace(',', '.'));
+    const lng = parseFloat(lngInput.replace(',', '.'));
     if (isNaN(lat) || isNaN(lng)) {
-      addToast('warning', 'Geçersiz Koordinat', 'Geçerli enlem ve boylam girin.');
+      addToast('warning', 'Geçersiz Koordinat', 'Geçerli enlem ve boylam değeri girin.');
       return;
     }
     await executeCoordinateQuery(lat, lng);
+  };
+
+  const handleLatInputChange = (val: string) => {
+    // Support pasting "41.0092, 28.9481" directly from Google Maps
+    const parts = val.split(/[,\s]+/).filter(Boolean);
+    if (parts.length === 2 && !isNaN(Number(parts[0])) && !isNaN(Number(parts[1]))) {
+      setLatInput(parts[0]);
+      setLngInput(parts[1]);
+      return;
+    }
+    setLatInput(val);
   };
 
   const handlePresetClick = async (preset: (typeof ISTANBUL_CONTRACTOR_PRESETS)[number]) => {
@@ -321,8 +459,10 @@ export function App() {
     try {
       const feature = await queryParcelByAdaParsel(preset.mahalleId, preset.ada, preset.parsel);
       setActiveParcel(feature);
+      setLatInput(feature.properties.merkezEnlem.toFixed(6));
+      setLngInput(feature.properties.merkezBoylam.toFixed(6));
       recordQueriedParcel(feature, false, preset.note);
-      addToast('success', 'Bölge Yüklendi', `${preset.label} - Ada ${preset.ada} / Parsel ${preset.parsel}`);
+      addToast('success', 'Bölge Yüklendi', `${preset.label} · Ada ${preset.ada} / Parsel ${preset.parsel}`);
     } catch (err: any) {
       addToast('error', 'Yükleme Hatası', err.message);
     } finally {
@@ -367,7 +507,7 @@ export function App() {
   const handleSaveContractorParams = (_parcelId: string, params: ContractorParams) => {
     if (!activeParcel) return;
     recordQueriedParcel(activeParcel, false, undefined, params);
-    addToast('success', 'Müteahhitlik Parametreleri Kaydedildi', 'İmar emsal ve birim maliyet değerleri saklandı.');
+    addToast('success', 'Parametreler Kaydedildi', 'İmar emsal, kat karşılığı ve maliyet değerleri saklandı.');
   };
 
   const handleDeleteItem = (id: string) => {
@@ -376,7 +516,7 @@ export function App() {
       saveParcelsToStorage(next);
       return next;
     });
-    addToast('info', 'Kayıt Silindi', 'Kayıt yerel depolamadan kaldırıldı.');
+    addToast('info', 'Kayıt Silindi', 'Kayıt yerel listeden kaldırıldı.');
   };
 
   const handleClearHistory = () => {
@@ -393,107 +533,104 @@ export function App() {
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col bg-slate-900 text-slate-900 overflow-hidden font-sans">
-      {/* App Navigation Header */}
-      <header className="flex items-center justify-between gap-4 px-4 sm:px-6 py-2.5 bg-slate-900 text-white border-b border-slate-800 shrink-0 z-30 shadow-md">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold shadow-md shadow-blue-500/20">
+      {/* Clean 3-Zone Top Bar */}
+      <header className="flex items-center justify-between gap-6 px-4 sm:px-6 h-13 bg-slate-900 text-white border-b border-slate-800 shrink-0 z-30">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
             <Building2 className="w-4 h-4" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white leading-tight">
-                TKGM Parsel Pro <span className="text-sky-400">· CBS Harita</span>
-              </h1>
-              <span className="hidden sm:inline-flex px-2 py-0.5 text-[10px] font-semibold bg-blue-500/20 text-blue-300 border border-blue-400/30 rounded-full">
-                Müteahhit & CBS
-              </span>
-            </div>
-          </div>
+          <h1 className="text-sm sm:text-base font-bold tracking-tight text-white whitespace-nowrap shrink-0">
+            TKGM Parsel Pro
+          </h1>
         </div>
 
-        {/* Desktop Quick Nav */}
-        <nav className="hidden lg:flex items-center gap-5 text-xs font-semibold text-slate-300">
+        <nav className="hidden lg:flex items-center gap-6 text-xs font-medium text-slate-300">
           <button
             type="button"
             onClick={() => setActiveTab('sorgu')}
-            className={`transition-colors flex items-center gap-1.5 ${
-              activeTab === 'sorgu' ? 'text-sky-400 font-bold' : 'hover:text-white'
+            className={`transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'sorgu' ? 'text-white font-semibold underline underline-offset-8 decoration-sky-400 decoration-2' : 'hover:text-white'
             }`}
           >
-            <Search className="w-3.5 h-3.5" />
-            <span>Ada / Parsel</span>
+            Ada / Parsel
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('detay')}
-            className={`transition-colors flex items-center gap-1.5 ${
-              activeTab === 'detay' ? 'text-sky-400 font-bold' : 'hover:text-white'
+            className={`transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'detay' ? 'text-white font-semibold underline underline-offset-8 decoration-sky-400 decoration-2' : 'hover:text-white'
             }`}
           >
-            <FileText className="w-3.5 h-3.5" />
-            <span>Zemin & Detay</span>
+            Zemin & Detay
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('favoriler')}
-            className={`transition-colors flex items-center gap-1.5 ${
-              activeTab === 'favoriler' ? 'text-sky-400 font-bold' : 'hover:text-white'
+            className={`transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'favoriler' ? 'text-white font-semibold underline underline-offset-8 decoration-sky-400 decoration-2' : 'hover:text-white'
             }`}
           >
-            <Star className="w-3.5 h-3.5" />
-            <span>Favoriler ({favoriteCount})</span>
+            Favoriler ({favoriteCount})
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('gecmis')}
-            className={`transition-colors flex items-center gap-1.5 ${
-              activeTab === 'gecmis' ? 'text-sky-400 font-bold' : 'hover:text-white'
+            className={`transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'gecmis' ? 'text-white font-semibold underline underline-offset-8 decoration-sky-400 decoration-2' : 'hover:text-white'
             }`}
           >
-            <History className="w-3.5 h-3.5" />
-            <span>Geçmiş ({savedParcels.length})</span>
+            Geçmiş ({savedParcels.length})
           </button>
           <button
             type="button"
             onClick={() => setShowArchitectureModal(true)}
-            className="hover:text-white transition-colors text-slate-400"
+            className="text-slate-400 hover:text-white transition-colors whitespace-nowrap shrink-0"
           >
-            Kullanım Rehberi
+            Rehber
           </button>
         </nav>
 
-        {/* Header Right Action Button */}
         <div className="flex items-center gap-2 shrink-0">
-          {activeParcel && (
+          {activeParcel ? (
             <button
               type="button"
               onClick={() => setShowContractorModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-500 rounded-xl shadow-lg transition-colors whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Calculator className="w-3.5 h-3.5" />
               <span>İmar Simülatörü</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => locateUserAndQuery({ isInitial: false })}
+              disabled={isLocating}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <LocateFixed className="w-3.5 h-3.5" />
+              <span>{isLocating ? 'Konum Alınıyor...' : 'Konumumu Bul'}</span>
             </button>
           )}
         </div>
       </header>
 
-      {/* Main Container: On desktop side-by-side, on mobile/smaller screens top-bottom split view! */}
+      {/* Main Workspace */}
       <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden relative">
-        {/* Left Sidebar on Desktop (w-[460px]), Bottom Panel on Mobile (when not in fullScreenMobileMap mode) */}
+        {/* Sidebar (Left on Desktop, Bottom Panel on Mobile) */}
         <aside
           className={`bg-slate-50 border-slate-200 flex flex-col min-h-0 shrink-0 order-2 lg:order-1 transition-all duration-200 ${
             fullScreenMobileMap
-              ? 'hidden lg:flex lg:w-[450px] xl:w-[480px] lg:border-r'
-              : 'flex w-full lg:w-[450px] xl:w-[480px] h-[52vh] lg:h-full border-t lg:border-t-0 lg:border-r'
+              ? 'hidden lg:flex lg:w-[450px] xl:w-[475px] lg:border-r'
+              : 'flex w-full lg:w-[450px] xl:w-[475px] h-[52vh] lg:h-full border-t lg:border-t-0 lg:border-r'
           }`}
         >
-          {/* Tab Selection Header Bar */}
-          <div className="p-2.5 bg-white border-b border-slate-200 shrink-0 shadow-xs">
+          {/* Tab Switcher */}
+          <div className="p-2.5 bg-white border-b border-slate-200 shrink-0">
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl text-xs font-semibold">
               <button
                 type="button"
                 onClick={() => setActiveTab('sorgu')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-colors whitespace-nowrap ${
+                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors whitespace-nowrap ${
                   activeTab === 'sorgu' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -503,17 +640,17 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('detay')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-colors whitespace-nowrap ${
+                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors whitespace-nowrap ${
                   activeTab === 'detay' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <FileText className="w-3.5 h-3.5 text-amber-600" />
-                <span>Zemin & İmar</span>
+                <span>Detay</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('favoriler')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-colors whitespace-nowrap ${
+                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors whitespace-nowrap ${
                   activeTab === 'favoriler' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -523,7 +660,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('gecmis')}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg transition-colors whitespace-nowrap ${
+                className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg transition-colors whitespace-nowrap ${
                   activeTab === 'gecmis' ? 'bg-white text-slate-900 shadow-xs font-bold' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
@@ -533,18 +670,14 @@ export function App() {
             </div>
           </div>
 
-          {/* Sidebar Body Scroll Area */}
-          <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-4">
+          {/* Sidebar Scroll Area */}
+          <div className="flex-1 overflow-y-auto p-4 space-y-4">
             {/* TAB 1: SORGULAMA */}
             {activeTab === 'sorgu' && (
               <>
-                {/* Inquiry Form Card */}
                 <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3.5 shadow-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                      <Sparkles className="w-4 h-4 text-blue-600" />
-                      <span>İstanbul Avrupa & Anadolu Ada/Parsel</span>
-                    </div>
+                    <h2 className="text-xs font-bold text-slate-900">Ada / Parsel Sorgulama</h2>
                     <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
                       <button
                         type="button"
@@ -571,7 +704,7 @@ export function App() {
                     <form onSubmit={handleAdministrativeSubmit} className="space-y-3">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Kıta / İl Seçimi
+                          Bölge / İl
                         </label>
                         <select
                           value={selectedIlId}
@@ -581,7 +714,7 @@ export function App() {
                             const found = iller.find((x) => x.id === id);
                             if (found) setFlyToCenter({ lat: found.lat, lng: found.lng, zoom: found.zoom || 12 });
                           }}
-                          className="w-full px-3 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                          className="w-full min-h-[42px] px-3 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                         >
                           {iller.map((il) => (
                             <option key={il.id} value={il.id}>
@@ -602,7 +735,7 @@ export function App() {
                               const f = ilceler.find((x) => x.id === id);
                               if (f) setFlyToCenter({ lat: f.lat, lng: f.lng, zoom: f.zoom || 13 });
                             }}
-                            className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                            className="w-full min-h-[42px] px-2.5 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                           >
                             {ilceler.map((ilce) => (
                               <option key={ilce.id} value={ilce.id}>
@@ -622,7 +755,7 @@ export function App() {
                               const f = mahalleler.find((x) => x.id === id);
                               if (f) setFlyToCenter({ lat: f.lat, lng: f.lng, zoom: f.zoom || 15 });
                             }}
-                            className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                            className="w-full min-h-[42px] px-2.5 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                           >
                             {mahalleler.map((m) => (
                               <option key={m.id} value={m.id}>
@@ -638,10 +771,11 @@ export function App() {
                           <label className="block text-xs font-semibold text-slate-700 mb-1">Ada No</label>
                           <input
                             type="text"
+                            inputMode="numeric"
                             value={adaNo}
                             onChange={(e) => setAdaNo(e.target.value)}
                             placeholder="89"
-                            className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                            className="w-full min-h-[42px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                             required
                           />
                         </div>
@@ -649,10 +783,11 @@ export function App() {
                           <label className="block text-xs font-semibold text-slate-700 mb-1">Parsel No</label>
                           <input
                             type="text"
+                            inputMode="numeric"
                             value={parselNo}
                             onChange={(e) => setParselNo(e.target.value)}
                             placeholder="3"
-                            className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                            className="w-full min-h-[42px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                             required
                           />
                         </div>
@@ -662,10 +797,20 @@ export function App() {
                         <button
                           type="submit"
                           disabled={isLoading}
-                          className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap shadow-xs"
+                          className="flex-1 min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap"
                         >
                           <Search className="w-3.5 h-3.5" />
-                          <span>{isLoading ? 'Sorgulanıyor...' : 'Parsel Sorgula & Haritada Göster'}</span>
+                          <span>{isLoading ? 'Sorgulanıyor...' : 'Parseli Sorgula'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => locateUserAndQuery({ isInitial: false })}
+                          disabled={isLocating}
+                          className="min-h-[44px] px-3 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap"
+                          title="GPS Konumumdaki Parseli Bul"
+                        >
+                          <LocateFixed className="w-4 h-4 text-blue-600" />
+                          <span className="hidden sm:inline">Konumum</span>
                         </button>
                         <button
                           type="button"
@@ -673,10 +818,11 @@ export function App() {
                             setAdaNo('89');
                             setParselNo('3');
                           }}
-                          className="p-2.5 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
-                          title="Sıfırla"
+                          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors shrink-0"
+                          title="Formu Sıfırla"
+                          aria-label="Formu Sıfırla"
                         >
-                          <RotateCcw className="w-3.5 h-3.5" />
+                          <RotateCcw className="w-4 h-4" />
                         </button>
                       </div>
                     </form>
@@ -687,10 +833,11 @@ export function App() {
                           <label className="block text-xs font-semibold text-slate-700 mb-1">Enlem (Lat)</label>
                           <input
                             type="text"
+                            inputMode="decimal"
                             value={latInput}
-                            onChange={(e) => setLatInput(e.target.value)}
-                            placeholder="41.0092"
-                            className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                            onChange={(e) => handleLatInputChange(e.target.value)}
+                            placeholder="41.009200"
+                            className="w-full min-h-[42px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                             required
                           />
                         </div>
@@ -698,29 +845,44 @@ export function App() {
                           <label className="block text-xs font-semibold text-slate-700 mb-1">Boylam (Lng)</label>
                           <input
                             type="text"
+                            inputMode="decimal"
                             value={lngInput}
                             onChange={(e) => setLngInput(e.target.value)}
-                            placeholder="28.9481"
-                            className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                            placeholder="28.948100"
+                            className="w-full min-h-[42px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                             required
                           />
                         </div>
                       </div>
-                      <button
-                        type="submit"
-                        disabled={isLoading}
-                        className="w-full flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap shadow-xs"
-                      >
-                        <MapPin className="w-3.5 h-3.5" />
-                        <span>{isLoading ? 'Aranıyor...' : 'Koordinattan Parsel Bul & Çiz'}</span>
-                      </button>
+                      <p className="text-[11px] text-slate-500">
+                        İpucu: Google Haritalar&apos;dan kopyalanan &quot;41.0092, 28.9481&quot; metnini doğrudan Enlem kutusuna yapıştırabilirsiniz.
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={isLoading}
+                          className="flex-1 min-h-[44px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap"
+                        >
+                          <MapPin className="w-3.5 h-3.5" />
+                          <span>{isLoading ? 'Aranıyor...' : 'Koordinattan Bul'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => locateUserAndQuery({ isInitial: false })}
+                          disabled={isLocating}
+                          className="min-h-[44px] flex items-center justify-center gap-1.5 py-2.5 px-3.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap shrink-0"
+                        >
+                          <LocateFixed className="w-4 h-4 text-blue-600" />
+                          <span>GPS Al</span>
+                        </button>
+                      </div>
                     </form>
                   )}
 
-                  {/* Istanbul Contractor Quick Presets */}
-                  <div className="pt-2 border-t border-slate-100">
-                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-2">
-                      Sık Kullanılan İstanbul Müteahhit Bölgeleri:
+                  {/* Quick Regional Presets */}
+                  <div className="pt-2.5 border-t border-slate-100">
+                    <span className="text-xs font-semibold text-slate-600 block mb-2">
+                      Hızlı İstanbul Bölgeleri
                     </span>
                     <div className="grid grid-cols-2 gap-1.5">
                       {ISTANBUL_CONTRACTOR_PRESETS.map((preset) => (
@@ -730,7 +892,7 @@ export function App() {
                           onClick={() => handlePresetClick(preset)}
                           className="text-left px-2.5 py-2 text-[11px] bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 rounded-xl transition-colors truncate"
                         >
-                          <span className="font-bold text-slate-800 block truncate">{preset.label}</span>
+                          <span className="font-semibold text-slate-800 block truncate">{preset.label}</span>
                           <span className="font-mono tabular-nums text-[10px] text-blue-600">
                             Ada {preset.ada} / Parsel {preset.parsel}
                           </span>
@@ -740,7 +902,6 @@ export function App() {
                   </div>
                 </div>
 
-                {/* Active Parcel Preview Details Card */}
                 {activeParcel && (
                   <ParcelDetailsPanel
                     parcel={activeParcel}
@@ -784,7 +945,7 @@ export function App() {
                     setFlyToCenter({
                       lat: feat.properties.merkezEnlem,
                       lng: feat.properties.merkezBoylam,
-                      zoom: 16,
+                      zoom: 18,
                     });
                   }}
                   onToggleFavorite={handleToggleFavorite}
@@ -811,7 +972,7 @@ export function App() {
                     setFlyToCenter({
                       lat: feat.properties.merkezEnlem,
                       lng: feat.properties.merkezBoylam,
-                      zoom: 16,
+                      zoom: 18,
                     });
                   }}
                   onToggleFavorite={handleToggleFavorite}
@@ -828,7 +989,7 @@ export function App() {
           </div>
         </aside>
 
-        {/* Real Functional GIS Map Viewport (Takes full remaining space on desktop, and top half or full on mobile) */}
+        {/* Functional GIS Map Viewport */}
         <main
           className={`flex-1 w-full min-h-0 relative order-1 lg:order-2 flex flex-col ${
             fullScreenMobileMap ? 'h-full' : 'h-[48vh] lg:h-full'
@@ -843,7 +1004,13 @@ export function App() {
             onToggleMapClickMode={() => {
               setMapClickMode((v) => {
                 const next = !v;
-                if (next) addToast('info', 'Harita Tıklama Modu', 'Haritada herhangi bir yere dokunarak parsel sorgulayabilirsiniz.');
+                addToast(
+                  'info',
+                  next ? 'Dokun & Sorgula Açık' : 'Gezinme Modu Açık',
+                  next
+                    ? 'Haritada herhangi bir parsele dokunarak canlı TKGM sorgusu yapabilirsiniz.'
+                    : 'Haritayı parsel sorgulamadan rahatça kaydırabilirsiniz.'
+                );
                 return next;
               });
             }}
@@ -853,12 +1020,14 @@ export function App() {
               setFlyToCenter({
                 lat: feat.properties.merkezEnlem,
                 lng: feat.properties.merkezBoylam,
-                zoom: 16,
+                zoom: 18,
               });
             }}
             flyToCenter={flyToCenter}
+            userLocation={userLocation}
+            isLocating={isLocating}
+            onLocateUser={() => locateUserAndQuery({ isInitial: false })}
             onOpenContractorModal={() => setShowContractorModal(true)}
-            onOpenInquiry={() => setActiveTab('sorgu')}
             onOpenDetails={() => setActiveTab('detay')}
             onToggleFavorite={handleToggleFavorite}
             isFavorite={Boolean(currentSavedItem?.isFavorite)}
@@ -892,12 +1061,15 @@ export function App() {
             {t.type === 'info' && <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />}
             <div className="flex-1 min-w-0">
               <div className="text-xs font-bold text-white">{t.title}</div>
-              <div className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">{t.description}</div>
+              {t.description && (
+                <div className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">{t.description}</div>
+              )}
             </div>
             <button
               type="button"
               onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
               className="text-slate-400 hover:text-white p-0.5"
+              aria-label="Bildirimi Kapat"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -905,19 +1077,25 @@ export function App() {
         ))}
       </div>
 
-      {/* Architecture & Usage Modal */}
+      {/* Usage Guide Modal */}
       {showArchitectureModal && (
-        <div className="fixed inset-0 z-[1600] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl text-slate-900">
+        <div
+          className="fixed inset-0 z-[1600] bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowArchitectureModal(false);
+          }}
+        >
+          <div className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full max-h-[85dvh] flex flex-col overflow-hidden shadow-2xl text-slate-900">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
               <div className="flex items-center gap-2">
                 <Code2 className="w-4 h-4 text-blue-600" />
-                <h2 className="text-sm font-bold text-slate-900">TKGM Parsel Pro — Müteahhit Kullanım Rehberi</h2>
+                <h2 className="text-sm font-bold text-slate-900">Kullanım Rehberi</h2>
               </div>
               <button
                 type="button"
                 onClick={() => setShowArchitectureModal(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg"
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg"
+                aria-label="Kapat"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -925,21 +1103,21 @@ export function App() {
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs text-slate-700 leading-relaxed">
               <div>
-                <h3 className="text-xs font-bold text-slate-900 mb-1">01. Harita Üzerinden Doğrudan Parsel Tıklama & Seçimi</h3>
+                <h3 className="text-xs font-bold text-slate-900 mb-1">01. Otomatik GPS Konum & Haritadan Parsel Seçimi</h3>
                 <p>
-                  Harita üzerinde herhangi bir araziye veya parsele doğrudan tıklayarak (veya dokunarak) o noktadaki kadastral parsel sınırlarını, köşe kırık koordinatlarını (K1, K2, K3...) ve tapu alanını anında görebilirsiniz.
+                  Uygulama ilk açılışta tarayıcı konum izninizle bulunduğunuz konumu haritada işaretler ve altınızdaki TKGM parselini otomatik getirir. Harita üzerindeki sağ GPS butonuyla istediğiniz an konumunuzu yenileyebilir veya doğrudan herhangi bir parsele dokunabilirsiniz.
                 </p>
               </div>
               <div>
-                <h3 className="text-xs font-bold text-slate-900 mb-1">02. Müteahhitlik İmar ve Maliyet Simülatörü</h3>
+                <h3 className="text-xs font-bold text-slate-900 mb-1">02. Köşe Koordinatları & Cephe Uzunlukları</h3>
                 <p>
-                  Sorgulanan parselin tapu alanı üzerinden Emsal (KAKS), TAKS, kat adeti, daire m² büyüklüğü ve m² birim inşaat maliyetini girerek satılabilir inşaat alanını, daire adedini ve tahmini kaba/ince inşaat maliyetini hesaplayabilirsiniz.
+                  Resmi TKGM MEGSİS sınırlarından gelen her köşe kırığı (K1→K2...) metre cinsinden kenar uzunluğuyla birlikte hesaplanır ve tek tıkla CSV (Excel/NetCAD uyumlu) veya GeoJSON olarak dışa aktarılabilir.
                 </p>
               </div>
               <div>
-                <h3 className="text-xs font-bold text-slate-900 mb-1">03. Zemin Sınıfı & Jeoteknik Deprem Analizi</h3>
+                <h3 className="text-xs font-bold text-slate-900 mb-1">03. İmar, Kat Karşılığı & Zemin Ön Değerlendirmesi</h3>
                 <p>
-                  TBDY-2018 zemin sınıfı (ZA-ZE), en büyük yer ivmesi (PGA), sıvılaşma riski ve önerilen temel tipi (Radye, Fore Kazık vb.) parsel sorgusuyla birlikte sunulur.
+                  Emsal (KAKS), TAKS, kat adeti, kat karşılığı yüzdesi ve m² birim fiyatlarıyla müteahhit net kârını simüle edebilir; TBDY-2018 zemin sınıfı ve temel önerilerini inceleyebilirsiniz.
                 </p>
               </div>
             </div>
