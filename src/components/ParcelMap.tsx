@@ -126,6 +126,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
   const userLocationGroupRef = useRef<L.LayerGroup | null>(null);
   const clickMarkerRef = useRef<L.Marker | null>(null);
   const needsRefitRef = useRef<boolean>(false);
+  const pendingFlyToRef = useRef<{ lat: number; lng: number; zoom: number } | null>(null);
   const isVisibleRef = useRef<boolean>(isVisible);
 
   const [baseLayer, setBaseLayer] = useState<MapBaseLayer>('osm');
@@ -136,6 +137,71 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
   });
   const [currentZoom, setCurrentZoom] = useState<number>(13);
   const [isBottomCardMinimized, setIsBottomCardMinimized] = useState<boolean>(false);
+
+  const hasNonZeroViewport = (map: L.Map): boolean => {
+    const el = mapContainerRef.current;
+    if (!isVisibleRef.current || !el) return false;
+    if (el.clientWidth <= 0 || el.clientHeight <= 0) return false;
+    map.invalidateSize(false);
+    const size = map.getSize();
+    return Number.isFinite(size.x) && Number.isFinite(size.y) && size.x > 0 && size.y > 0;
+  };
+
+  const safeFlyTo = (map: L.Map, lat: number, lng: number, zoom: number, duration = 0.75) => {
+    const nLat = Number(lat);
+    const nLng = Number(lng);
+    const nZoom = Math.min(23, Math.max(3, Number.isFinite(Number(zoom)) ? Number(zoom) : 15));
+    if (!Number.isFinite(nLat) || !Number.isFinite(nLng) || Math.abs(nLat) > 90 || Math.abs(nLng) > 180) {
+      return;
+    }
+    if (!hasNonZeroViewport(map)) {
+      pendingFlyToRef.current = { lat: nLat, lng: nLng, zoom: nZoom };
+      return;
+    }
+    try {
+      map.stop();
+      map.flyTo([nLat, nLng], nZoom, { duration });
+    } catch {
+      try {
+        map.setView([nLat, nLng], nZoom, { animate: false });
+      } catch {}
+    }
+  };
+
+  const safeFlyToBounds = (map: L.Map, bounds: L.LatLngBounds, duration = 0.65) => {
+    if (!bounds || typeof bounds.isValid !== 'function' || !bounds.isValid()) return;
+    const sw = bounds.getSouthWest();
+    const ne = bounds.getNorthEast();
+    if (
+      !Number.isFinite(sw.lat) ||
+      !Number.isFinite(sw.lng) ||
+      !Number.isFinite(ne.lat) ||
+      !Number.isFinite(ne.lng)
+    ) {
+      return;
+    }
+    if (!hasNonZeroViewport(map)) {
+      needsRefitRef.current = true;
+      return;
+    }
+    const size = map.getSize();
+    const padX = size.x > 160 ? 55 : 16;
+    const padY = size.y > 160 ? 55 : 16;
+    try {
+      map.stop();
+      if (sw.equals(ne)) {
+        map.flyTo([sw.lat, sw.lng], 18, { duration });
+      } else {
+        map.flyToBounds(bounds, { padding: [padX, padY], maxZoom: 21, duration });
+      }
+      needsRefitRef.current = false;
+    } catch {
+      try {
+        map.fitBounds(bounds, { padding: [padX, padY], maxZoom: 21, animate: false });
+        needsRefitRef.current = false;
+      } catch {}
+    }
+  };
 
   // Keep event handler refs fresh inside Leaflet listeners
   const onMapCoordQueryRef = useRef(onMapCoordinateQuery);
@@ -150,23 +216,32 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
 
   useEffect(() => {
     isVisibleRef.current = isVisible;
-    if (!isVisible) return;
     const map = mapInstanceRef.current;
     if (!map) return;
 
+    if (!isVisible) {
+      // Immediately halt any in-flight flyTo animation before the container hides (0x0)
+      try {
+        map.stop();
+      } catch {}
+      return;
+    }
+
     const timer = setTimeout(() => {
-      map.invalidateSize();
+      if (!hasNonZeroViewport(map)) return;
+
       if (needsRefitRef.current && activeParcel) {
         try {
           const tmp = L.geoJSON(activeParcel);
-          const b = tmp.getBounds();
-          if (b && b.isValid()) {
-            map.flyToBounds(b, { padding: [55, 55], maxZoom: 21, duration: 0.55 });
-          }
+          safeFlyToBounds(map, tmp.getBounds(), 0.55);
         } catch {}
-        needsRefitRef.current = false;
+        pendingFlyToRef.current = null;
+      } else if (pendingFlyToRef.current) {
+        const target = pendingFlyToRef.current;
+        pendingFlyToRef.current = null;
+        safeFlyTo(map, target.lat, target.lng, target.zoom, 0.55);
       }
-    }, 60);
+    }, 80);
 
     return () => clearTimeout(timer);
   }, [isVisible, activeParcel]);
@@ -253,22 +328,21 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
 
     mapInstanceRef.current = map;
 
-    const timer1 = setTimeout(() => map.invalidateSize(), 60);
-    const timer2 = setTimeout(() => map.invalidateSize(), 300);
-    const timer3 = setTimeout(() => map.invalidateSize(), 1000);
-
-    const resizeObserver = new ResizeObserver(() => {
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.invalidateSize();
-      }
-    });
-    resizeObserver.observe(mapContainerRef.current);
-
-    const handleWindowResize = () => {
-      if (mapInstanceRef.current) {
-        mapInstanceRef.current.invalidateSize();
+    const safeInvalidate = () => {
+      const el = mapContainerRef.current;
+      if (mapInstanceRef.current && el && el.clientWidth > 0 && el.clientHeight > 0) {
+        mapInstanceRef.current.invalidateSize(false);
       }
     };
+
+    const timer1 = setTimeout(safeInvalidate, 60);
+    const timer2 = setTimeout(safeInvalidate, 300);
+    const timer3 = setTimeout(safeInvalidate, 1000);
+
+    const resizeObserver = new ResizeObserver(safeInvalidate);
+    resizeObserver.observe(mapContainerRef.current);
+
+    const handleWindowResize = safeInvalidate;
     window.addEventListener('resize', handleWindowResize);
 
     return () => {
@@ -303,11 +377,11 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
     }).addTo(map);
   }, [baseLayer]);
 
-  // Fly to target center
+  // Fly to target center (deferred safely if map tab is currently hidden)
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !flyToCenter) return;
-    map.flyTo([flyToCenter.lat, flyToCenter.lng], flyToCenter.zoom, { duration: 0.75 });
+    safeFlyTo(map, flyToCenter.lat, flyToCenter.lng, flyToCenter.zoom, 0.75);
   }, [flyToCenter]);
 
   // Render Live Browser GPS User Location Dot + Accuracy Circle
@@ -466,14 +540,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
       }
 
       const bounds = geoJsonLayer.getBounds();
-      if (bounds && typeof bounds.isValid === 'function' && bounds.isValid()) {
-        if (isVisibleRef.current) {
-          map.flyToBounds(bounds, { padding: [55, 55], maxZoom: 21, duration: 0.7 });
-          needsRefitRef.current = false;
-        } else {
-          needsRefitRef.current = true;
-        }
-      }
+      safeFlyToBounds(map, bounds, 0.7);
     } catch (renderErr) {
       console.warn('Parcel polygon render error caught:', renderErr);
     }
@@ -631,8 +698,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
               const map = mapInstanceRef.current;
               if (!map) return;
               const tmp = L.geoJSON(activeParcel);
-              const b = tmp.getBounds();
-              if (b.isValid()) map.flyToBounds(b, { padding: [55, 55], maxZoom: 21, duration: 0.65 });
+              safeFlyToBounds(map, tmp.getBounds(), 0.65);
             }}
             className="w-10 h-10 flex items-center justify-center bg-slate-900/90 text-slate-100 border border-slate-700/80 rounded-xl shadow-xl hover:bg-slate-800 transition-colors backdrop-blur-md"
             title="Aktif Parsele Odaklan"

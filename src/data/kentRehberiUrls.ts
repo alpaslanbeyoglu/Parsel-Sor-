@@ -62,7 +62,7 @@ const DISTRICT_KENT_REHBERI_URLS: Record<string, string> = {
   esenyurt: 'https://e-imar.esenyurt.bel.tr/',
   eyup: 'https://keos.eyupsultan.bel.tr/keos/',
   eyupsultan: 'https://keos.eyupsultan.bel.tr/keos/',
-  fatih: 'https://kentrehberi.fatih.bel.tr/',
+  fatih: 'https://kentrehberi.fatih.bel.tr/webgis/',
   gaziosmanpasa: 'https://keos.gaziosmanpasa.bel.tr/keos/',
   gungoren: 'https://keos.gungoren.bel.tr/keos/',
   kadikoy: 'https://harita.kadikoy.bel.tr/',
