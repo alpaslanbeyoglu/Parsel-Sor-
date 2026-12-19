@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { MapBaseLayer, ParcelFeature, SavedParcelItem, UserLocation } from '../types/parcel';
 import { exportAsGeoJSON } from '../services/tkgmService';
+import { getDistrictKentRehberiInfo } from '../data/kentRehberiUrls';
 
 // Fix Leaflet default marker icons for Vite/ESM bundlers safely
 try {
@@ -160,7 +161,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
           const tmp = L.geoJSON(activeParcel);
           const b = tmp.getBounds();
           if (b && b.isValid()) {
-            map.flyToBounds(b, { padding: [55, 55], maxZoom: 19, duration: 0.55 });
+            map.flyToBounds(b, { padding: [55, 55], maxZoom: 21, duration: 0.55 });
           }
         } catch {}
         needsRefitRef.current = false;
@@ -187,6 +188,16 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
       map = L.map(mapContainerRef.current, {
         center: [41.015, 28.96],
         zoom: 13,
+        minZoom: 3,
+        maxZoom: 23,
+        zoomSnap: 0.25,
+        zoomDelta: 1,
+        wheelPxPerZoomLevel: 60,
+        bounceAtZoomLimits: false,
+        touchZoom: true,
+        scrollWheelZoom: true,
+        doubleClickZoom: true,
+        boxZoom: true,
         zoomControl: false,
         attributionControl: true,
       });
@@ -198,7 +209,8 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
     const initialTile = TILE_LAYERS[baseLayer] || TILE_LAYERS.osm;
     const tl = L.tileLayer(initialTile.url, {
       attribution: initialTile.attribution,
-      maxZoom: initialTile.maxZoom,
+      maxNativeZoom: initialTile.maxZoom,
+      maxZoom: 23,
     }).addTo(map);
 
     tileLayerRef.current = tl;
@@ -286,7 +298,8 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
     const cfg = TILE_LAYERS[baseLayer] || TILE_LAYERS.osm;
     tileLayerRef.current = L.tileLayer(cfg.url, {
       attribution: cfg.attribution,
-      maxZoom: cfg.maxZoom,
+      maxNativeZoom: cfg.maxZoom,
+      maxZoom: 23,
     }).addTo(map);
   }, [baseLayer]);
 
@@ -373,6 +386,8 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
       const mLat = Number(props.merkezEnlem) || 41.0082;
       const mLng = Number(props.merkezBoylam) || 28.9784;
 
+      const kentInfo = getDistrictKentRehberiInfo(props.ilAd, props.ilceAd, mLat, mLng);
+
       const popupHtml = `
         <div class="p-3.5 text-slate-900 font-sans">
           <div class="text-[11px] font-semibold text-blue-600 mb-1">
@@ -405,7 +420,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
           </div>
           <div class="mt-2 pt-2 border-t border-slate-200 grid grid-cols-3 gap-1 text-center text-[11px] font-semibold">
             <a href="${props.tkgmUrl || `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${mLat}/${mLng}`}" target="_blank" rel="noopener noreferrer" class="py-1.5 px-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded transition-colors">TKGM ↗</a>
-            <a href="${props.kentRehberiUrl || `https://harita.istanbul/?c=${mLng},${mLat}&z=19`}" target="_blank" rel="noopener noreferrer" class="py-1.5 px-1 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 rounded transition-colors">Kent Rehberi ↗</a>
+            <a href="${kentInfo.url}" target="_blank" rel="noopener noreferrer" title="${kentInfo.municipalityName} Kent Rehberi" class="py-1.5 px-1 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 rounded transition-colors truncate">Kent Rehberi ↗</a>
             <a href="${props.eplanUrl || 'https://planaski.ibb.gov.tr/'}" target="_blank" rel="noopener noreferrer" class="py-1.5 px-1 bg-amber-50 text-amber-800 hover:bg-amber-100 rounded transition-colors">E-Plan ↗</a>
           </div>
         </div>
@@ -453,7 +468,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
       const bounds = geoJsonLayer.getBounds();
       if (bounds && typeof bounds.isValid === 'function' && bounds.isValid()) {
         if (isVisibleRef.current) {
-          map.flyToBounds(bounds, { padding: [55, 55], maxZoom: 19, duration: 0.7 });
+          map.flyToBounds(bounds, { padding: [55, 55], maxZoom: 21, duration: 0.7 });
           needsRefitRef.current = false;
         } else {
           needsRefitRef.current = true;
@@ -617,7 +632,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
               if (!map) return;
               const tmp = L.geoJSON(activeParcel);
               const b = tmp.getBounds();
-              if (b.isValid()) map.flyToBounds(b, { padding: [55, 55], maxZoom: 19, duration: 0.65 });
+              if (b.isValid()) map.flyToBounds(b, { padding: [55, 55], maxZoom: 21, duration: 0.65 });
             }}
             className="w-10 h-10 flex items-center justify-center bg-slate-900/90 text-slate-100 border border-slate-700/80 rounded-xl shadow-xl hover:bg-slate-800 transition-colors backdrop-blur-md"
             title="Aktif Parsele Odaklan"
@@ -754,11 +769,23 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
                   </a>
                   <a
                     href={
-                      activeParcel.properties.kentRehberiUrl ||
-                      `https://harita.istanbul/?c=${activeParcel.properties.merkezBoylam},${activeParcel.properties.merkezEnlem}&z=19`
+                      getDistrictKentRehberiInfo(
+                        activeParcel.properties.ilAd,
+                        activeParcel.properties.ilceAd,
+                        activeParcel.properties.merkezEnlem,
+                        activeParcel.properties.merkezBoylam
+                      ).url
                     }
                     target="_blank"
                     rel="noopener noreferrer"
+                    title={
+                      getDistrictKentRehberiInfo(
+                        activeParcel.properties.ilAd,
+                        activeParcel.properties.ilceAd,
+                        activeParcel.properties.merkezEnlem,
+                        activeParcel.properties.merkezBoylam
+                      ).label
+                    }
                     className="py-1.5 px-2 bg-slate-50 hover:bg-emerald-50 border border-slate-200 text-slate-700 hover:text-emerald-700 rounded-lg transition-colors flex items-center justify-center gap-1 whitespace-nowrap"
                   >
                     <span>Kent Rehberi</span>
@@ -820,7 +847,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
           {cursorCoords.lat.toFixed(5)}, {cursorCoords.lng.toFixed(5)}
         </span>
         <span className="text-slate-500">·</span>
-        <span className="text-slate-400">Z{currentZoom}</span>
+        <span className="text-slate-400">Z{Number(currentZoom.toFixed(1))}</span>
       </div>
     </div>
   );

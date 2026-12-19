@@ -1,4 +1,5 @@
 import type { AdminUnit, ParcelFeature, SavedParcelItem } from '../types/parcel';
+import { getDistrictKentRehberiInfo } from '../data/kentRehberiUrls';
 
 const STORAGE_KEY = 'tkgm_parsel_pro_saved_v2';
 
@@ -96,7 +97,12 @@ export function sanitizeParcelFeature(feat: any): ParcelFeature | null {
       riskSkoru: 35,
     },
     tkgmUrl: p.tkgmUrl || `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${centerLat}/${centerLng}`,
-    kentRehberiUrl: p.kentRehberiUrl || `https://harita.istanbul/?c=${centerLng},${centerLat}&z=19`,
+    kentRehberiUrl: getDistrictKentRehberiInfo(
+      String(p.ilAd || 'İSTANBUL'),
+      String(p.ilceAd || ''),
+      centerLat,
+      centerLng
+    ).url,
     eplanUrl: p.eplanUrl || 'https://planaski.ibb.gov.tr/',
   };
 

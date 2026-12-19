@@ -1,4 +1,5 @@
 import express, { type Express } from 'express';
+import { getDistrictKentRehberiInfo } from '../src/data/kentRehberiUrls.ts';
 
 export interface AdminRecord {
   id: number;
@@ -393,7 +394,7 @@ function formatLiveTkgmFeature(rawFeature: any) {
   const jeoteknik = generateGeotechnicalData(ilceAd, centerLat, centerLng);
 
   const tkgmUrl = `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${centerLat}/${centerLng}`;
-  const kentRehberiUrl = `https://harita.istanbul/?c=${centerLng},${centerLat}&z=19`;
+  const kentRehberiUrl = getDistrictKentRehberiInfo(ilAd, ilceAd, centerLat, centerLng).url;
   const eplanUrl = 'https://planaski.ibb.gov.tr/';
 
   return {

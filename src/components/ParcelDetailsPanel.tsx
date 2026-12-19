@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { ParcelFeature, ContractorParams } from '../types/parcel';
 import { exportAsGeoJSON, exportAsJSON } from '../services/tkgmService';
+import { getDistrictKentRehberiInfo } from '../data/kentRehberiUrls';
 
 interface ParcelDetailsPanelProps {
   parcel: ParcelFeature | null;
@@ -163,8 +164,7 @@ export const ParcelDetailsPanel: React.FC<ParcelDetailsPanelProps> = ({
 
   const tkgmUrl =
     p.tkgmUrl || `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${centerLat.toFixed(6)}/${centerLng.toFixed(6)}`;
-  const kentRehberiUrl =
-    p.kentRehberiUrl || `https://harita.istanbul/?c=${centerLng.toFixed(6)},${centerLat.toFixed(6)}&z=19`;
+  const kentRehberiInfo = getDistrictKentRehberiInfo(p.ilAd, p.ilceAd, centerLat, centerLng);
   const eplanUrl = p.eplanUrl || 'https://planaski.ibb.gov.tr/';
 
   return (
@@ -227,11 +227,11 @@ export const ParcelDetailsPanel: React.FC<ParcelDetailsPanelProps> = ({
         </a>
 
         <a
-          href={kentRehberiUrl}
+          href={kentRehberiInfo.url}
           target="_blank"
           rel="noopener noreferrer"
           className="flex items-center justify-center gap-1 py-2 px-2 bg-white hover:bg-emerald-50 border border-slate-200 hover:border-emerald-300 rounded-xl text-[11px] font-semibold text-slate-800 hover:text-emerald-700 transition-colors whitespace-nowrap"
-          title="İBB Şehir Haritası ve Kent Rehberinde Aç"
+          title={`${kentRehberiInfo.municipalityName} Kent Rehberinde Aç`}
         >
           <span>Kent Rehberi</span>
           <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
