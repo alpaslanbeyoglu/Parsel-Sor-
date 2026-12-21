@@ -152,10 +152,26 @@ export const SavedParcelsList: React.FC<SavedParcelsListProps> = ({
                     <span aria-hidden="true">·</span>
                     <span>{p.ilceAd}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-medium text-slate-700">{p.mahalleAd}</span>
+                    <span className="font-medium text-slate-700 truncate">{p.mahalleAd}</span>
+                    {p.kaynak === 'OSM-Yapi-Izi' && (
+                      <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 border border-teal-200 text-[10px] font-semibold shrink-0">
+                        OSM
+                      </span>
+                    )}
+                    {p.kaynak === 'Manuel-Giris' && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold shrink-0">
+                        Manuel
+                      </span>
+                    )}
                   </div>
-                  <div className="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">
-                    Ada {p.adaNo} / Parsel {p.parselNo}
+                  <div className="text-sm font-bold text-slate-900 mt-0.5 truncate">
+                    {p.adaNo !== '—' && p.parselNo !== '—' ? (
+                      <span className="font-mono tabular-nums">
+                        Ada {p.adaNo} / Parsel {p.parselNo}
+                      </span>
+                    ) : (
+                      <span>{p.adres || p.mevkii || `${p.mahalleAd} Konumu`}</span>
+                    )}
                   </div>
                 </div>
 
@@ -215,17 +231,21 @@ export const SavedParcelsList: React.FC<SavedParcelsListProps> = ({
                       ? `Teklif +%${item.contractorParams.hedefKarOrani ?? 25} Kâr`
                       : `%${item.contractorParams.malSahibiOran ?? 50} Malik`}
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    ~{Math.max(1, Math.floor((p.alan * item.contractorParams.emsal * (1 + ((item.contractorParams.emsalHariciOran ?? 28) * 0.55) / 100)) / item.contractorParams.ortalamaDaireM2))} Daire
-                  </span>
+                  {p.alan > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        ~{Math.max(1, Math.floor((p.alan * item.contractorParams.emsal * (1 + ((item.contractorParams.emsalHariciOran ?? 28) * 0.55) / 100)) / item.contractorParams.ortalamaDaireM2))} Daire
+                      </span>
+                    </>
+                  )}
                 </div>
               )}
 
               <div className="mt-2.5 flex items-center justify-between text-[11px] text-blue-600 font-medium">
                 <span className="flex items-center gap-1">
                   <MapPin className="w-3 h-3" />
-                  <span>Haritada Sınırları Göster</span>
+                  <span>{p.kaynak === 'Manuel-Giris' ? 'Haritada Konumu Göster' : 'Haritada Sınırları Göster'}</span>
                 </span>
                 <span className="font-mono tabular-nums text-slate-400">
                   {p.merkezEnlem.toFixed(4)}°K, {p.merkezBoylam.toFixed(4)}°D

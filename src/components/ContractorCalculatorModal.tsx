@@ -43,7 +43,12 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
   embedded = false,
 }) => {
   const p = parcel.properties;
-  const arsaAlani = Math.max(1, Number(p.alan) || 0);
+  const rawParcelArea = Number(p.alan) || 0;
+  const isAreaEstimated = p.kaynak === 'OSM-Yapi-Izi' || rawParcelArea <= 0;
+  const [arsaAlaniText, setArsaAlaniText] = useState<string>(
+    String(rawParcelArea > 0 ? Math.round(rawParcelArea) : 400)
+  );
+  const arsaAlani = Math.max(10, parseFloat(arsaAlaniText.replace(',', '.')) || (rawParcelArea > 0 ? rawParcelArea : 400));
 
   const benchmark = useMemo(() => getDistrictBenchmark(p.ilceAd), [p.ilceAd]);
   const existingGuess = useMemo(
@@ -260,8 +265,8 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
   const handleCopyProposalSummary = async () => {
     const lines = [
       `KENTSEL DÖNÜŞÜM / İMAR ÖN FİZİBİLİTE ÖZETİ`,
-      `Parsel: ${p.ilAd} / ${p.ilceAd} / ${p.mahalleAd} · Ada ${p.adaNo} / Parsel ${p.parselNo}`,
-      `Tapu Alanı: ${p.alanFormatted} | Zemin: ${p.jeoteknik?.zeminSinifi || 'ZC'}`,
+      `Parsel: ${p.ilAd} / ${p.ilceAd} / ${p.mahalleAd}${p.adaNo !== '—' ? ` · Ada ${p.adaNo} / Parsel ${p.parselNo}` : p.adres ? ` · ${p.adres}` : ''}`,
+      `Arsa Alanı: ${arsaAlani.toLocaleString('tr-TR')} m²${isAreaEstimated ? ' (Tahmini/Düzenlenebilir)' : ''} | Zemin: ${p.jeoteknik?.zeminSinifi || 'ZC'}`,
       `---`,
       `Mevcut Durum: ${mevcutDaireSayisi > 0 ? `${mevcutDaireSayisi} Daire (Ort. ${mevcutDaireM2} m²)` : 'Boş Arsa'}`,
       `Yeni Yapı (KAKS ${emsal} / TAKS ${taks} / ${katAdeti} Kat + ${bodrumKatSayisi} Bodrum):`,
@@ -363,7 +368,10 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
                 Kentsel Dönüşüm Fizibilitesi
               </h2>
               <p className="text-[11px] text-slate-500 font-mono tabular-nums truncate">
-                {p.ilceAd} · Ada {p.adaNo}/{p.parselNo} · {p.alanFormatted}
+                {p.ilceAd}
+                {p.adaNo !== '—' ? ` · Ada ${p.adaNo}/${p.parselNo}` : ` · ${p.mahalleAd}`}
+                {' · '}
+                {arsaAlani.toLocaleString('tr-TR')} m²
               </p>
             </div>
           </div>
@@ -410,12 +418,35 @@ export const ContractorCalculatorModal: React.FC<ContractorCalculatorModalProps>
           }`}
         >
           {/* Regional Calibration Context Line */}
-          <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] space-y-1">
+          <div className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="font-bold text-slate-900">{benchmark.label} Piyasa Referansı</span>
               <span className="font-mono tabular-nums text-amber-800 font-semibold">{groundAdj.label.split(' ')[0]} · +%{groundAdj.pct} İksa</span>
             </div>
             <p className="text-slate-600 leading-relaxed">{benchmark.not}</p>
+            <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <label htmlFor="calc-arsa-alani" className="font-semibold text-slate-800 block">
+                  Hesaba Esas Arsa Alanı (m²)
+                </label>
+                <span className="text-[10px] text-slate-500">
+                  {rawParcelArea <= 0
+                    ? 'Bu noktada bina izi yok; resmi tapu m² değerini girin.'
+                    : p.kaynak === 'OSM-Yapi-Izi'
+                      ? 'OSM bina taban izi alındı; resmi tapu arsa m² ile güncelleyebilirsiniz.'
+                      : 'Gerekirse resmi tapu alanına göre düzenleyin.'}
+                </span>
+              </div>
+              <input
+                id="calc-arsa-alani"
+                type="number"
+                inputMode="decimal"
+                min="10"
+                value={arsaAlaniText}
+                onChange={(e) => setArsaAlaniText(e.target.value)}
+                className="w-28 shrink-0 min-h-[42px] px-3 py-1.5 text-[16px] sm:text-xs font-mono tabular-nums font-bold text-right bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:border-blue-600"
+              />
+            </div>
           </div>
 
           {/* Primary Proposal Mode Switcher */}

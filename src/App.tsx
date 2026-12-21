@@ -6,6 +6,7 @@ import {
   Code2,
   X,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Info,
   RotateCcw,
@@ -16,6 +17,10 @@ import {
   LocateFixed,
   Map as MapIcon,
   Bookmark,
+  Upload,
+  ExternalLink,
+  Link2,
+  ClipboardPaste,
 } from 'lucide-react';
 import type {
   AdminUnit,
@@ -31,9 +36,16 @@ import {
   fetchMahalleler,
   queryParcelByAdaParsel,
   queryParcelByCoordinate,
+  queryLocationByOsm,
+  searchAddressByOsm,
+  createManualParcelRecord,
+  parseUploadedGeoJson,
+  parseTkgmBridgeInput,
+  TkgmAuthError,
   loadSavedParcels,
   saveParcelsToStorage,
 } from './services/tkgmService';
+import type { OsmSearchResult } from './services/tkgmService';
 import { ParcelMap } from './components/ParcelMap';
 import { ParcelDetailsPanel } from './components/ParcelDetailsPanel';
 import { SavedParcelsList } from './components/SavedParcelsList';
@@ -47,6 +59,8 @@ const ISTANBUL_CONTRACTOR_PRESETS = [
     mahalleId: 148996,
     ada: '124',
     parsel: '8',
+    lat: 40.9857,
+    lng: 29.0266,
     note: 'Bağdat Caddesi/Moda aksı, kentsel dönüşüm potansiyeli yüksek',
   },
   {
@@ -56,6 +70,8 @@ const ISTANBUL_CONTRACTOR_PRESETS = [
     mahalleId: 125358,
     ada: '852',
     parsel: '61',
+    lat: 41.0782,
+    lng: 29.0108,
     note: 'Ticari ve prestijli rezidans imarlı arsa',
   },
   {
@@ -65,6 +81,8 @@ const ISTANBUL_CONTRACTOR_PRESETS = [
     mahalleId: 125033,
     ada: '89',
     parsel: '3',
+    lat: 41.0054,
+    lng: 28.9768,
     note: 'Tarihi yarımada, butik konut/turizm imarlı parsel',
   },
   {
@@ -74,6 +92,8 @@ const ISTANBUL_CONTRACTOR_PRESETS = [
     mahalleId: 149462,
     ada: '830',
     parsel: '2',
+    lat: 41.0507,
+    lng: 28.9942,
     note: 'Nişantaşı çeperi, kat karşılığı yüksek değerli arsa',
   },
 ];
@@ -86,7 +106,8 @@ export function App() {
   // Top-Tab Full-Screen Module Navigation State
   const [activeModule, setActiveModule] = useState<'harita' | 'sorgu' | 'fizibilite' | 'detay' | 'kayitlar'>('harita');
   const [savedSubTab, setSavedSubTab] = useState<'favorites' | 'history'>('favorites');
-  const [inquiryMode, setInquiryMode] = useState<'idari' | 'koordinat'>('idari');
+  const [inquiryMode, setInquiryMode] = useState<'manuel' | 'adres' | 'idari' | 'koordinat'>('manuel');
+  const [tkgmAuthBlocked, setTkgmAuthBlocked] = useState<boolean>(false);
   const [showArchitectureModal, setShowArchitectureModal] = useState<boolean>(false);
 
   // Admin Hierarchy State
@@ -94,15 +115,28 @@ export function App() {
   const [ilceler, setIlceler] = useState<AdminUnit[]>([]);
   const [mahalleler, setMahalleler] = useState<AdminUnit[]>([]);
 
-  const [selectedIlId, setSelectedIlId] = useState<number>(341);
-  const [selectedIlceId, setSelectedIlceId] = useState<number>(34116);
-  const [selectedMahalleId, setSelectedMahalleId] = useState<number>(125033);
-  const [adaNo, setAdaNo] = useState<string>('89');
-  const [parselNo, setParselNo] = useState<string>('3');
+  const [selectedIlId, setSelectedIlId] = useState<number>(342);
+  const [selectedIlceId, setSelectedIlceId] = useState<number>(34205);
+  const [selectedMahalleId, setSelectedMahalleId] = useState<number>(148996);
+  const [adaNo, setAdaNo] = useState<string>('124');
+  const [parselNo, setParselNo] = useState<string>('8');
+
+  // Manual Tapu Entry State
+  const [tapuAlaniInput, setTapuAlaniInput] = useState<string>('450');
+  const [nitelikInput, setNitelikInput] = useState<string>('Mevcut Apartman');
+
+  // OSM Address Search State
+  const [addressQuery, setAddressQuery] = useState<string>('');
+  const [addressResults, setAddressResults] = useState<OsmSearchResult[]>([]);
+  const [isSearchingAddress, setIsSearchingAddress] = useState<boolean>(false);
 
   // Coordinate inputs
-  const [latInput, setLatInput] = useState<string>('41.009200');
-  const [lngInput, setLngInput] = useState<string>('28.948100');
+  const [latInput, setLatInput] = useState<string>('40.985700');
+  const [lngInput, setLngInput] = useState<string>('29.026600');
+
+  // Official TKGM Bridge paste text state (never stores credentials or cookies)
+  const [bridgeText, setBridgeText] = useState<string>('');
+  const [showBridgePasteBox, setShowBridgePasteBox] = useState<boolean>(false);
 
   // Map, GPS & Parcel Data State
   const [activeParcel, setActiveParcel] = useState<ParcelFeature | null>(null);
@@ -114,9 +148,10 @@ export function App() {
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
-  // Toast Notifications
+  // Toast Notifications & File Import Ref
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const mountedRef = useRef(true);
+  const geoJsonInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -184,8 +219,8 @@ export function App() {
         return;
       }
       setIsLoading(true);
+      const firstPreset = ISTANBUL_CONTRACTOR_PRESETS[0];
       try {
-        const firstPreset = ISTANBUL_CONTRACTOR_PRESETS[0];
         const feat = await queryParcelByAdaParsel(firstPreset.mahalleId, firstPreset.ada, firstPreset.parsel);
         if (!mountedRef.current) return;
         const seeded: SavedParcelItem[] = [
@@ -200,13 +235,31 @@ export function App() {
         setSavedParcels(seeded);
         saveParcelsToStorage(seeded);
         setActiveParcel(feat);
-      } catch (seedErr) {
-        console.warn('Initial fallback parcel warning:', seedErr);
+      } catch (err) {
+        if (err instanceof TkgmAuthError && mountedRef.current) {
+          setTkgmAuthBlocked(true);
+        }
+        try {
+          const osmFeat = await queryLocationByOsm(firstPreset.lat, firstPreset.lng);
+          if (!mountedRef.current) return;
+          setActiveParcel(osmFeat);
+          setFlyToCenter({ lat: firstPreset.lat, lng: firstPreset.lng, zoom: 18 });
+          setLatInput(firstPreset.lat.toFixed(6));
+          setLngInput(firstPreset.lng.toFixed(6));
+          setTkgmAuthBlocked(true);
+          addToast(
+            'info',
+            'Açık Harita Modu Aktif',
+            'TKGM e-Devlet girişi istediği için Kadıköy Moda bina izi yüklendi. Haritadan bina seçebilir veya Manuel Tapu m² girebilirsiniz.'
+          );
+        } catch (osmErr) {
+          console.warn('Initial fallback OSM warning:', osmErr);
+        }
       } finally {
         if (mountedRef.current) setIsLoading(false);
       }
     },
-    []
+    [addToast]
   );
 
   // Browser GPS Geolocation Handler (used both on initial app open & on Locate Me button click)
@@ -263,13 +316,29 @@ export function App() {
               'Konumunuzdaki Parsel Bulundu',
               `${feature.properties.ilceAd} · ${feature.properties.mahalleAd} · Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo}`
             );
-          } catch {
+          } catch (err) {
             if (!mountedRef.current) return;
-            addToast(
-              'info',
-              'Konumunuz Haritada Açıldı',
-              'Bulunduğunuz noktada kayıtlı parsel yok (yol/boşluk olabilir). Yakındaki bir parsele dokunarak sorgulayabilirsiniz.'
-            );
+            if (err instanceof TkgmAuthError) {
+              setTkgmAuthBlocked(true);
+            }
+            try {
+              const osmFeature = await queryLocationByOsm(lat, lng);
+              if (!mountedRef.current) return;
+              setActiveParcel(osmFeature);
+              recordQueriedParcel(osmFeature);
+              addToast(
+                'info',
+                'Konumunuz (OSM Bina İzi)',
+                `${osmFeature.properties.ilceAd} · ${osmFeature.properties.adres || osmFeature.properties.mahalleAd} yüklendi.`
+              );
+            } catch {
+              if (!mountedRef.current) return;
+              addToast(
+                'info',
+                'Konumunuz Haritada Açıldı',
+                'Bulunduğunuz noktada kayıtlı parsel/bina izi bulunamadı. Haritada başka bir binaya dokunabilirsiniz.'
+              );
+            }
           } finally {
             if (mountedRef.current) setIsLoading(false);
           }
@@ -397,9 +466,257 @@ export function App() {
         `${feature.properties.mahalleAd} Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo}`
       );
     } catch (err: any) {
-      addToast('error', 'Sorgulama Hatası', err.message);
+      if (err instanceof TkgmAuthError) {
+        setTkgmAuthBlocked(true);
+        setInquiryMode('manuel');
+        addToast(
+          'warning',
+          'TKGM e-Devlet Girişi İstiyor',
+          'Bilgileriniz Manuel Tapu formuna aktarıldı. Tapu Alanı (m²) girip fizibiliteyi hemen başlatabilir veya GeoJSON yükleyebilirsiniz.'
+        );
+      } else {
+        addToast('error', 'Sorgulama Hatası', err.message);
+      }
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleManualSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const areaNum = parseFloat(tapuAlaniInput.replace(/\./g, '').replace(',', '.'));
+    const fallbackArea = parseFloat(tapuAlaniInput.replace(',', '.'));
+    const parsedArea = /,/.test(tapuAlaniInput) ? areaNum : fallbackArea;
+    if (!Number.isFinite(parsedArea) || parsedArea <= 0) {
+      addToast('warning', 'Geçersiz Alan', 'Lütfen geçerli bir Tapu Alanı (m²) girin.');
+      return;
+    }
+
+    const ilObj = iller.find((x) => x.id === selectedIlId);
+    const ilceObj = ilceler.find((x) => x.id === selectedIlceId);
+    const mahObj = mahalleler.find((x) => x.id === selectedMahalleId);
+
+    const lat = mahObj?.lat ?? ilceObj?.lat ?? ilObj?.lat ?? 40.9857;
+    const lng = mahObj?.lng ?? ilceObj?.lng ?? ilObj?.lng ?? 29.0266;
+
+    const feature = createManualParcelRecord({
+      ilId: selectedIlId,
+      ilAd: ilObj?.text || 'İSTANBUL',
+      ilceId: selectedIlceId,
+      ilceAd: ilceObj?.text || 'KADIKÖY',
+      mahalleId: selectedMahalleId,
+      mahalleAd: mahObj?.text || 'CAFERAĞA',
+      adaNo: adaNo.trim() || '—',
+      parselNo: parselNo.trim() || '—',
+      alan: parsedArea,
+      nitelik: nitelikInput,
+      lat,
+      lng,
+    });
+
+    setActiveParcel(feature);
+    setFlyToCenter({ lat, lng, zoom: 16 });
+    setLatInput(lat.toFixed(6));
+    setLngInput(lng.toFixed(6));
+    recordQueriedParcel(feature);
+    setActiveModule('fizibilite');
+    addToast(
+      'success',
+      'Manuel Kayıt Oluşturuldu',
+      `${feature.properties.ilceAd} · ${feature.properties.mahalleAd} · ${feature.properties.alanFormatted} fizibiliteye hazır.`
+    );
+  };
+
+  const handleAddressSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = addressQuery.trim();
+    if (q.length < 3) {
+      addToast('warning', 'Kısa Arama', 'En az 3 karakter sokak, mahalle veya ilçe yazın.');
+      return;
+    }
+    setIsSearchingAddress(true);
+    try {
+      const results = await searchAddressByOsm(q);
+      setAddressResults(results);
+      if (results.length === 0) {
+        addToast('info', 'Sonuç Yok', 'Eşleşen adres bulunamadı. İlçe veya cadde adını sadeleştirin.');
+      }
+    } catch (err: any) {
+      addToast('error', 'Adres Arama', err.message || 'Adres araması yapılamadı.');
+    } finally {
+      setIsSearchingAddress(false);
+    }
+  };
+
+  const handleSelectAddressResult = async (item: OsmSearchResult) => {
+    setFlyToCenter({ lat: item.lat, lng: item.lng, zoom: 19 });
+    setLatInput(item.lat.toFixed(6));
+    setLngInput(item.lng.toFixed(6));
+    setIsLoading(true);
+    try {
+      const feature = await queryLocationByOsm(item.lat, item.lng);
+      setActiveParcel(feature);
+      recordQueriedParcel(feature);
+      setActiveModule('harita');
+      addToast(
+        'info',
+        'Konum & Bina İzi Yüklendi',
+        feature.properties.adres || `${item.ilceAd} · ${item.mahalleAd}`
+      );
+    } catch (err: any) {
+      addToast('error', 'Harita Konumu', err.message || 'Adres detayı alınamadı.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleGeoJsonFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const feature = parseUploadedGeoJson(rawText);
+      setActiveParcel(feature);
+      setLatInput(feature.properties.merkezEnlem.toFixed(6));
+      setLngInput(feature.properties.merkezBoylam.toFixed(6));
+      setAdaNo(feature.properties.adaNo);
+      setParselNo(feature.properties.parselNo);
+      setFlyToCenter({
+        lat: feature.properties.merkezEnlem,
+        lng: feature.properties.merkezBoylam,
+        zoom: 19,
+      });
+      recordQueriedParcel(feature);
+      setActiveModule('harita');
+      addToast(
+        'success',
+        'GeoJSON Parsel Yüklendi',
+        `${feature.properties.ilceAd} · Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo} (${feature.properties.alanFormatted})`
+      );
+    } catch (err: any) {
+      addToast('error', 'Dosya Hatası', err.message || 'GeoJSON dosyası okunamadı.');
+    }
+  };
+
+  const applyBridgeText = async (raw: string) => {
+    try {
+      const parsed = parseTkgmBridgeInput(raw);
+      if (parsed.kind === 'feature') {
+        const feature = parsed.feature;
+        setActiveParcel(feature);
+        setLatInput(feature.properties.merkezEnlem.toFixed(6));
+        setLngInput(feature.properties.merkezBoylam.toFixed(6));
+        setAdaNo(feature.properties.adaNo);
+        setParselNo(feature.properties.parselNo);
+        setFlyToCenter({
+          lat: feature.properties.merkezEnlem,
+          lng: feature.properties.merkezBoylam,
+          zoom: 19,
+        });
+        recordQueriedParcel(feature);
+        setBridgeText('');
+        setShowBridgePasteBox(false);
+        setActiveModule('harita');
+        addToast(
+          'success',
+          'TKGM GeoJSON Aktarıldı',
+          `${feature.properties.ilceAd} · Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo} (${feature.properties.alanFormatted})`
+        );
+        return;
+      }
+
+      if (parsed.kind === 'coords') {
+        setBridgeText('');
+        setShowBridgePasteBox(false);
+        setFlyToCenter({ lat: parsed.lat, lng: parsed.lng, zoom: 19 });
+        await executeCoordinateQuery(parsed.lat, parsed.lng, true);
+        return;
+      }
+
+      if (parsed.kind === 'idari') {
+        setSelectedMahalleId(parsed.mahalleId);
+        setAdaNo(parsed.ada);
+        setParselNo(parsed.parsel);
+        setInquiryMode('manuel');
+        setBridgeText('');
+        setShowBridgePasteBox(false);
+        addToast(
+          'info',
+          'Ada / Parsel Alındı',
+          `Ada ${parsed.ada} / Parsel ${parsed.parsel} forma aktarıldı. Tapu m² değerini girip fizibiliteyi açabilirsiniz.`
+        );
+        return;
+      }
+
+      // Copied TKGM parcel summary text
+      const f = parsed.fields;
+      if (f.adaNo) setAdaNo(f.adaNo);
+      if (f.parselNo) setParselNo(f.parselNo);
+      if (f.alan) setTapuAlaniInput(String(f.alan));
+      if (f.nitelik) setNitelikInput(f.nitelik);
+
+      const ilObj = iller.find((x) => x.id === selectedIlId);
+      const ilceObj = ilceler.find((x) => x.id === selectedIlceId);
+      const mahObj = mahalleler.find((x) => x.id === selectedMahalleId);
+
+      if (f.alan) {
+        const feature = createManualParcelRecord({
+          ilId: selectedIlId,
+          ilAd: f.ilAd || ilObj?.text || 'İSTANBUL',
+          ilceId: selectedIlceId,
+          ilceAd: f.ilceAd || ilceObj?.text || 'KADIKÖY',
+          mahalleId: selectedMahalleId,
+          mahalleAd: f.mahalleAd || mahObj?.text || 'CAFERAĞA',
+          adaNo: f.adaNo || adaNo || '—',
+          parselNo: f.parselNo || parselNo || '—',
+          alan: f.alan,
+          nitelik: f.nitelik || nitelikInput,
+          lat: activeParcel?.properties.merkezEnlem ?? mahObj?.lat ?? 40.9857,
+          lng: activeParcel?.properties.merkezBoylam ?? mahObj?.lng ?? 29.0266,
+        });
+        setActiveParcel(feature);
+        recordQueriedParcel(feature);
+        setBridgeText('');
+        setShowBridgePasteBox(false);
+        setActiveModule('fizibilite');
+        addToast(
+          'success',
+          'TKGM Özeti Aktarıldı',
+          `Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo} · ${feature.properties.alanFormatted} fizibiliteye yüklendi.`
+        );
+      } else {
+        setInquiryMode('manuel');
+        setBridgeText('');
+        setShowBridgePasteBox(false);
+        addToast(
+          'info',
+          'Bilgiler Forma Aktarıldı',
+          'Kopyalanan Ada/Parsel bilgileri dolduruldu. Eksik Tapu m² değerini girip devam edin.'
+        );
+      }
+    } catch (err: any) {
+      addToast('warning', 'Aktarım Yapılamadı', err.message || 'Yapıştırılan veri çözümlenemedi.');
+    }
+  };
+
+  const handlePasteFromClipboardBridge = async () => {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) {
+        setShowBridgePasteBox(true);
+        addToast('info', 'Yapıştırma Kutusu Açıldı', 'Metni aşağıdaki kutuya basılı tutup yapıştırın.');
+        return;
+      }
+      const clipText = await navigator.clipboard.readText();
+      if (!clipText.trim()) {
+        setShowBridgePasteBox(true);
+        addToast('info', 'Pano Boş', 'TKGM sekmesinden bilgiyi veya GeoJSON metnini kopyalayıp tekrar deneyin.');
+        return;
+      }
+      await applyBridgeText(clipText);
+    } catch {
+      setShowBridgePasteBox(true);
+      addToast('info', 'Manuel Yapıştır', 'Tarayıcı pano izni vermedi. Metni aşağıdaki kutuya yapıştırın.');
     }
   };
 
@@ -421,7 +738,28 @@ export function App() {
           `${feature.properties.ilceAd} · ${feature.properties.mahalleAd} · Ada ${feature.properties.adaNo} / Parsel ${feature.properties.parselNo}`
         );
       } catch (err: any) {
-        addToast('error', 'Koordinat Sorgusu', err.message);
+        if (err instanceof TkgmAuthError) {
+          setTkgmAuthBlocked(true);
+        }
+        try {
+          const osmFeature = await queryLocationByOsm(lat, lng);
+          setActiveParcel(osmFeature);
+          setLatInput(lat.toFixed(6));
+          setLngInput(lng.toFixed(6));
+          recordQueriedParcel(osmFeature);
+          if (switchToMap) setActiveModule('harita');
+          const hasPoly =
+            Array.isArray(osmFeature.geometry.coordinates) && osmFeature.geometry.coordinates.length > 0;
+          addToast(
+            'info',
+            hasPoly ? 'OSM Bina İzi Yüklendi' : 'Konum & Adres Yüklendi',
+            hasPoly
+              ? `${osmFeature.properties.adres || osmFeature.properties.mahalleAd} · Tahmini ${osmFeature.properties.alanFormatted} (TKGM e-Devlet girişi istiyor).`
+              : `${osmFeature.properties.adres || osmFeature.properties.mahalleAd} · Fizibilitede tapu m² girerek hesaplayabilirsiniz.`
+          );
+        } catch (osmErr: any) {
+          addToast('error', 'Konum Sorgusu', osmErr.message || err.message);
+        }
       } finally {
         setIsLoading(false);
       }
@@ -468,7 +806,21 @@ export function App() {
       setActiveModule('harita');
       addToast('success', 'Bölge Yüklendi', `${preset.label} · Ada ${preset.ada} / Parsel ${preset.parsel}`);
     } catch (err: any) {
-      addToast('error', 'Yükleme Hatası', err.message);
+      if (err instanceof TkgmAuthError) {
+        setTkgmAuthBlocked(true);
+      }
+      try {
+        const osmFeature = await queryLocationByOsm(preset.lat, preset.lng);
+        setActiveParcel(osmFeature);
+        setLatInput(preset.lat.toFixed(6));
+        setLngInput(preset.lng.toFixed(6));
+        setFlyToCenter({ lat: preset.lat, lng: preset.lng, zoom: 18 });
+        recordQueriedParcel(osmFeature, false, preset.note);
+        setActiveModule('harita');
+        addToast('info', 'Bölge Haritada Açıldı (OSM)', `${preset.label} · TKGM yerine açık harita verisi yüklendi.`);
+      } catch (osmErr: any) {
+        addToast('error', 'Yükleme Hatası', osmErr.message || err.message);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -559,7 +911,9 @@ export function App() {
                 title="Aktif parsel özeti"
               >
                 <span className="truncate font-semibold">
-                  {activeParcel.properties.adaNo}/{activeParcel.properties.parselNo}
+                  {activeParcel.properties.adaNo !== '—' && activeParcel.properties.parselNo !== '—'
+                    ? `${activeParcel.properties.adaNo}/${activeParcel.properties.parselNo}`
+                    : activeParcel.properties.mahalleAd}
                 </span>
                 <span className="text-slate-500 font-sans">·</span>
                 <span className="text-sky-400 shrink-0">{activeParcel.properties.alanFormatted}</span>
@@ -656,8 +1010,8 @@ export function App() {
                   'info',
                   next ? 'Dokun & Sorgula Açık' : 'Gezinme Modu Açık',
                   next
-                    ? 'Haritada herhangi bir parsele dokunarak canlı TKGM sorgusu yapabilirsiniz.'
-                    : 'Haritayı parsel sorgulamadan rahatça kaydırabilirsiniz.'
+                    ? 'Haritada herhangi bir binaya veya parsele dokunarak sorgulama yapabilirsiniz.'
+                    : 'Haritayı sorgulama yapmadan rahatça kaydırabilirsiniz.'
                 );
                 return next;
               });
@@ -684,22 +1038,119 @@ export function App() {
           />
         </section>
 
-        {/* MODULE 2: SORGU (Full-Screen Ada/Parsel & Koordinat Inquiry) */}
+        {/* MODULE 2: SORGU (Full-Screen Manual Tapu, Address, Ada/Parsel, Coordinate & GeoJSON Import) */}
         {activeModule === 'sorgu' && (
           <section
-            aria-label="Parsel Sorgulama"
+            aria-label="Parsel Sorgulama ve Giriş"
             className="h-full w-full overflow-y-auto overscroll-contain bg-slate-50 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
           >
             <div className="max-w-2xl mx-auto p-4 sm:p-6 space-y-4">
+              {/* Official TKGM Session Bridge (Zero-credential, safe 2-step workflow) */}
+              <div className="p-3.5 sm:p-4 bg-white border border-amber-200 rounded-2xl text-xs text-slate-800 space-y-3 shadow-2xs">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                    <Link2 className="w-4 h-4" />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h2 className="font-bold text-slate-900">Resmi TKGM Köprüsü</h2>
+                      {tkgmAuthBlocked && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold">
+                          <AlertTriangle className="w-3 h-3" />
+                          <span>e-Devlet Gerekli</span>
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-relaxed">
+                      e-Devlet oturumu güvenlik gereği doğrudan bu uygulama içine alınamaz. <strong>Resmi TKGM sekmesinde bir kez giriş yapın</strong>; ardından kopyaladığınız parsel bilgisini veya indirdiğiniz <code className="font-mono">.geojson</code> dosyasını tek dokunuşla buraya aktarın.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <a
+                    href={
+                      activeParcel?.properties.tkgmUrl ||
+                      `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${latInput}/${lngInput}`
+                    }
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-950 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-xl transition-colors whitespace-nowrap"
+                  >
+                    <span>1. TKGM&apos;de Aç</span>
+                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handlePasteFromClipboardBridge}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                    <span>2. Panodan Aktar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => geoJsonInputRef.current?.click()}
+                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-xl transition-colors whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    <span>GeoJSON Yükle</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowBridgePasteBox((v) => !v)}
+                    className="text-[11px] font-semibold text-blue-700 hover:text-blue-800 underline underline-offset-2"
+                  >
+                    {showBridgePasteBox ? 'Yapıştırma kutusunu gizle' : 'Metin / GeoJSON / bağlantı yapıştır'}
+                  </button>
+
+                  {showBridgePasteBox && (
+                    <div className="space-y-2">
+                      <textarea
+                        rows={3}
+                        value={bridgeText}
+                        onChange={(e) => setBridgeText(e.target.value)}
+                        placeholder="Örn: TKGM GeoJSON metni, parselsorgu.tkgm.gov.tr bağlantısı veya 'Ada: 124 / Parsel: 8 / Alan: 452,30' satırları..."
+                        className="w-full p-2.5 text-[16px] sm:text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-slate-500">
+                          Şifre veya çerez istenmez, veri yalnızca cihazınızda işlenir.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => applyBridgeText(bridgeText)}
+                          className="min-h-[38px] px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors whitespace-nowrap shrink-0"
+                        >
+                          Aktar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
               {activeParcel && (
                 <div className="p-3.5 bg-slate-900 text-white rounded-2xl flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-[11px] text-sky-400 font-semibold truncate">
-                      Aktif Parsel · {activeParcel.properties.ilceAd} / {activeParcel.properties.mahalleAd}
+                      Aktif Kayıt · {activeParcel.properties.ilceAd} / {activeParcel.properties.mahalleAd}
                     </div>
-                    <div className="text-sm font-bold font-mono tabular-nums truncate">
-                      Ada {activeParcel.properties.adaNo} / Parsel {activeParcel.properties.parselNo} ·{' '}
-                      {activeParcel.properties.alanFormatted}
+                    <div className="text-sm font-bold truncate">
+                      {activeParcel.properties.adaNo !== '—' && activeParcel.properties.parselNo !== '—' ? (
+                        <span className="font-mono tabular-nums">
+                          Ada {activeParcel.properties.adaNo} / Parsel {activeParcel.properties.parselNo} ·{' '}
+                          {activeParcel.properties.alanFormatted}
+                        </span>
+                      ) : (
+                        <span>
+                          {activeParcel.properties.adres || activeParcel.properties.mevkii} ·{' '}
+                          {activeParcel.properties.alanFormatted}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -722,36 +1173,214 @@ export function App() {
               )}
 
               <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-bold text-slate-900">Ada / Parsel Sorgulama</h2>
-                  <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => setInquiryMode('idari')}
-                      className={`min-h-[34px] px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        inquiryMode === 'idari' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-600'
-                      }`}
-                    >
-                      İdari
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setInquiryMode('koordinat')}
-                      className={`min-h-[34px] px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        inquiryMode === 'koordinat' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-600'
-                      }`}
-                    >
-                      Koordinat
-                    </button>
-                  </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-slate-900">Parsel &amp; Adres Girişi</h2>
+                  <button
+                    type="button"
+                    onClick={() => geoJsonInputRef.current?.click()}
+                    className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-xl transition-colors whitespace-nowrap"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>GeoJSON İçe Aktar</span>
+                  </button>
                 </div>
 
-                {inquiryMode === 'idari' ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 bg-slate-100 rounded-xl">
+                  {(
+                    [
+                      { id: 'manuel', label: 'Manuel Tapu' },
+                      { id: 'adres', label: 'Adres Ara' },
+                      { id: 'idari', label: 'TKGM Dene' },
+                      { id: 'koordinat', label: 'Koordinat' },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setInquiryMode(m.id)}
+                      className={`min-h-[38px] px-2 py-1 text-xs rounded-lg transition-colors whitespace-nowrap ${
+                        inquiryMode === m.id
+                          ? 'bg-white text-slate-900 shadow-xs font-bold'
+                          : 'text-slate-600 font-medium hover:text-slate-900'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {inquiryMode === 'manuel' && (
+                  <form onSubmit={handleManualSubmit} className="space-y-3.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Bölge / İl</label>
+                      <select
+                        value={selectedIlId}
+                        onChange={(e) => {
+                          const id = Number(e.target.value);
+                          setSelectedIlId(id);
+                          const found = iller.find((x) => x.id === id);
+                          if (found) setFlyToCenter({ lat: found.lat, lng: found.lng, zoom: found.zoom || 12 });
+                        }}
+                        className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                      >
+                        {iller.map((il) => (
+                          <option key={il.id} value={il.id}>
+                            {il.text}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">İlçe</label>
+                        <select
+                          value={selectedIlceId}
+                          onChange={(e) => {
+                            const id = Number(e.target.value);
+                            setSelectedIlceId(id);
+                            const f = ilceler.find((x) => x.id === id);
+                            if (f) setFlyToCenter({ lat: f.lat, lng: f.lng, zoom: f.zoom || 13 });
+                          }}
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                        >
+                          {ilceler.map((ilce) => (
+                            <option key={ilce.id} value={ilce.id}>
+                              {ilce.text}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Mahalle</label>
+                        <select
+                          value={selectedMahalleId}
+                          onChange={(e) => {
+                            const id = Number(e.target.value);
+                            setSelectedMahalleId(id);
+                            const f = mahalleler.find((x) => x.id === id);
+                            if (f) setFlyToCenter({ lat: f.lat, lng: f.lng, zoom: f.zoom || 15 });
+                          }}
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                        >
+                          {mahalleler.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.text}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Ada</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={adaNo}
+                          onChange={(e) => setAdaNo(e.target.value)}
+                          placeholder="124"
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Parsel</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={parselNo}
+                          onChange={(e) => setParselNo(e.target.value)}
+                          placeholder="8"
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1">Tapu m² *</label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={tapuAlaniInput}
+                          onChange={(e) => setTapuAlaniInput(e.target.value)}
+                          placeholder="450"
+                          className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums font-bold bg-blue-50/50 border border-blue-300 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                          required
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Mevcut Nitelik</label>
+                      <select
+                        value={nitelikInput}
+                        onChange={(e) => setNitelikInput(e.target.value)}
+                        className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                      >
+                        <option value="Mevcut Apartman">Mevcut Apartman (Kentsel Dönüşüm)</option>
+                        <option value="4 Katlı Betonarme Mesken">4 Katlı Betonarme Mesken</option>
+                        <option value="5 Katlı Betonarme Mesken">5 Katlı Betonarme Mesken</option>
+                        <option value="Arsa">Boş Arsa</option>
+                      </select>
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="w-full min-h-[46px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors whitespace-nowrap"
+                    >
+                      <Calculator className="w-4 h-4" />
+                      <span>Kaydet &amp; Fizibiliteyi Aç</span>
+                    </button>
+                  </form>
+                )}
+
+                {inquiryMode === 'adres' && (
+                  <div className="space-y-3">
+                    <form onSubmit={handleAddressSearch} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={addressQuery}
+                        onChange={(e) => setAddressQuery(e.target.value)}
+                        placeholder="Örn: Caferağa Moda Caddesi Kadıköy"
+                        className="flex-1 min-w-0 min-h-[44px] px-3 py-2 text-[16px] sm:text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isSearchingAddress}
+                        className="min-h-[44px] px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap shrink-0"
+                      >
+                        {isSearchingAddress ? 'Aranıyor...' : 'Ara'}
+                      </button>
+                    </form>
+                    <p className="text-[11px] text-slate-500">
+                      OpenStreetMap açık adres servisiyle sokak/mahalle arayın; harita o konuma odaklanır ve varsa gerçek bina izini getirir.
+                    </p>
+                    {addressResults.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        {addressResults.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleSelectAddressResult(item)}
+                            className="w-full min-h-[48px] text-left px-3 py-2.5 bg-slate-50 hover:bg-blue-50/70 border border-slate-200 hover:border-blue-300 rounded-xl transition-colors"
+                          >
+                            <div className="text-xs font-semibold text-slate-900 line-clamp-2">
+                              {item.displayName}
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
+                              {item.ilceAd || item.ilAd} · {item.lat.toFixed(5)}, {item.lng.toFixed(5)}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {inquiryMode === 'idari' && (
                   <form onSubmit={handleAdministrativeSubmit} className="space-y-3.5">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Bölge / İl
-                      </label>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Bölge / İl</label>
                       <select
                         value={selectedIlId}
                         onChange={(e) => {
@@ -820,7 +1449,7 @@ export function App() {
                           inputMode="numeric"
                           value={adaNo}
                           onChange={(e) => setAdaNo(e.target.value)}
-                          placeholder="89"
+                          placeholder="124"
                           className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                           required
                         />
@@ -832,7 +1461,7 @@ export function App() {
                           inputMode="numeric"
                           value={parselNo}
                           onChange={(e) => setParselNo(e.target.value)}
-                          placeholder="3"
+                          placeholder="8"
                           className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                           required
                         />
@@ -846,26 +1475,13 @@ export function App() {
                         className="flex-1 min-h-[46px] flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-xl transition-colors whitespace-nowrap"
                       >
                         <Search className="w-4 h-4" />
-                        <span>{isLoading ? 'Sorgulanıyor...' : 'Parseli Sorgula & Haritada Göster'}</span>
+                        <span>{isLoading ? 'Sorgulanıyor...' : 'Canlı TKGM Sorgula'}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => {
-                          setActiveModule('harita');
-                          locateUserAndQuery({ isInitial: false });
-                        }}
-                        disabled={isLocating}
-                        className="min-h-[46px] px-3.5 flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap"
-                        title="GPS Konumumdaki Parseli Bul"
-                      >
-                        <LocateFixed className="w-4 h-4 text-blue-600" />
-                        <span className="hidden sm:inline">Konumum</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdaNo('89');
-                          setParselNo('3');
+                          setAdaNo('124');
+                          setParselNo('8');
                         }}
                         className="min-w-[46px] min-h-[46px] flex items-center justify-center text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors shrink-0"
                         title="Formu Sıfırla"
@@ -875,7 +1491,9 @@ export function App() {
                       </button>
                     </div>
                   </form>
-                ) : (
+                )}
+
+                {inquiryMode === 'koordinat' && (
                   <form onSubmit={handleCoordinateSubmit} className="space-y-3.5">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
@@ -885,7 +1503,7 @@ export function App() {
                           inputMode="decimal"
                           value={latInput}
                           onChange={(e) => handleLatInputChange(e.target.value)}
-                          placeholder="41.009200"
+                          placeholder="40.985700"
                           className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                           required
                         />
@@ -897,14 +1515,14 @@ export function App() {
                           inputMode="decimal"
                           value={lngInput}
                           onChange={(e) => setLngInput(e.target.value)}
-                          placeholder="28.948100"
+                          placeholder="29.026600"
                           className="w-full min-h-[44px] px-3 py-2 text-[16px] sm:text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900"
                           required
                         />
                       </div>
                     </div>
                     <p className="text-[11px] text-slate-500">
-                      İpucu: Google Haritalar&apos;dan kopyalanan &quot;41.0092, 28.9481&quot; metnini doğrudan Enlem kutusuna yapıştırabilirsiniz.
+                      Google Haritalar&apos;dan kopyalanan &quot;40.9857, 29.0266&quot; metnini doğrudan Enlem kutusuna yapıştırabilirsiniz. TKGM engelli ise OSM bina izi otomatik getirilir.
                     </p>
                     <div className="flex items-center gap-2">
                       <button
@@ -975,9 +1593,9 @@ export function App() {
                     <Calculator className="w-6 h-6" />
                   </div>
                   <div>
-                    <h2 className="text-base font-bold text-slate-900">Fizibilite İçin Parsel Seçin</h2>
+                    <h2 className="text-base font-bold text-slate-900">Fizibilite İçin Konum veya m² Seçin</h2>
                     <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-                      Kentsel dönüşüm maliyet, kat karşılığı ve teklif fiyatını hesaplamak için önce haritadan bir parsele dokunun veya Ada/Parsel sorgusu yapın.
+                      e-Devlet girişi gerekmeden haritadan bina seçebilir, manuel tapu m² girebilir veya TKGM GeoJSON dosyası yükleyebilirsiniz.
                     </p>
                   </div>
                   <div className="grid grid-cols-2 gap-2 pt-1">
@@ -986,14 +1604,47 @@ export function App() {
                       onClick={() => setActiveModule('harita')}
                       className="min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors"
                     >
-                      Haritadan Seç
+                      Haritadan Bina Seç
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveModule('sorgu')}
+                      onClick={() => {
+                        setInquiryMode('manuel');
+                        setActiveModule('sorgu');
+                      }}
                       className="min-h-[44px] px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors"
                     >
-                      Ada/Parsel Sorgula
+                      Manuel Tapu Gir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => geoJsonInputRef.current?.click()}
+                      className="min-h-[44px] px-4 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-xl transition-colors"
+                    >
+                      GeoJSON Yükle
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const quick = createManualParcelRecord({
+                          ilId: 342,
+                          ilAd: 'İSTANBUL',
+                          ilceId: 34205,
+                          ilceAd: 'KADIKÖY',
+                          mahalleId: 148996,
+                          mahalleAd: 'CAFERAĞA',
+                          adaNo: '—',
+                          parselNo: '—',
+                          alan: 400,
+                          nitelik: 'Mevcut Apartman',
+                          lat: 40.9857,
+                          lng: 29.0266,
+                        });
+                        setActiveParcel(quick);
+                      }}
+                      className="min-h-[44px] px-4 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-xl transition-colors"
+                    >
+                      Hızlı 400 m² Başlat
                     </button>
                   </div>
                 </div>
@@ -1139,21 +1790,21 @@ export function App() {
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs text-slate-700 leading-relaxed">
               <div>
-                <h3 className="text-xs font-bold text-slate-900 mb-1">01. Otomatik GPS Konum & Haritadan Parsel Seçimi</h3>
+                <h3 className="text-xs font-bold text-slate-900 mb-1">01. TKGM Kısıtlaması ve Açık Harita Modu</h3>
                 <p>
-                  Uygulama ilk açılışta tarayıcı konum izninizle bulunduğunuz konumu haritada işaretler ve altınızdaki TKGM parselini otomatik getirir. Harita üzerindeki sağ GPS butonuyla istediğiniz an konumunuzu yenileyebilir veya doğrudan herhangi bir parsele dokunabilirsiniz.
+                  TKGM doğrudan API sorguları e-Devlet / yeni istemci doğrulaması istediğinde uygulama otomatik olarak OpenStreetMap açık adres ve bina izi verisine geçer. Haritada herhangi bir binaya dokunarak veya adres arayarak tahmini alanla ön çalışmaya başlayabilirsiniz.
                 </p>
               </div>
               <div>
-                <h3 className="text-xs font-bold text-slate-900 mb-1">02. Köşe Koordinatları & Cephe Uzunlukları</h3>
+                <h3 className="text-xs font-bold text-slate-900 mb-1">02. Manuel Tapu m² &amp; GeoJSON İçe Aktarma</h3>
                 <p>
-                  Resmi TKGM MEGSİS sınırlarından gelen her köşe kırığı (K1→K2...) metre cinsinden kenar uzunluğuyla birlikte hesaplanır ve tek tıkla CSV (Excel/NetCAD uyumlu) veya GeoJSON olarak dışa aktarılabilir.
+                  Sorgu sekmesinden tapu üzerindeki resmi m² değerini doğrudan girip fizibilite açabilirsiniz. İsterseniz resmi <strong>parselsorgu.tkgm.gov.tr</strong> üzerinden indirdiğiniz <strong>.geojson</strong> dosyasını yükleyip gerçek parsel sınırlarını haritada görüntüleyebilirsiniz.
                 </p>
               </div>
               <div>
-                <h3 className="text-xs font-bold text-slate-900 mb-1">03. İmar, Kat Karşılığı & Zemin Ön Değerlendirmesi</h3>
+                <h3 className="text-xs font-bold text-slate-900 mb-1">03. İmar, Kat Karşılığı &amp; Zemin Ön Değerlendirmesi</h3>
                 <p>
-                  Emsal (KAKS), TAKS, kat adeti, kat karşılığı yüzdesi ve m² birim fiyatlarıyla müteahhit net kârını simüle edebilir; TBDY-2018 zemin sınıfı ve temel önerilerini inceleyebilirsiniz.
+                  Emsal (KAKS), TAKS, kat adeti, kat karşılığı yüzdesi ve m² birim fiyatlarıyla müteahhit net kârını simüle edebilir; TBDY-2018 zemin sınıfı ve ilgili ilçe Kent Rehberi bağlantılarına ulaşabilirsiniz.
                 </p>
               </div>
             </div>
@@ -1170,6 +1821,15 @@ export function App() {
           </div>
         </div>
       )}
+      {/* Hidden GeoJSON Import Input */}
+      <input
+        ref={geoJsonInputRef}
+        type="file"
+        accept=".geojson,.json,application/geo+json,application/json"
+        onChange={handleGeoJsonFileChange}
+        className="hidden"
+        aria-hidden="true"
+      />
     </div>
   );
 }

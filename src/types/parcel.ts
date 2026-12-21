@@ -48,7 +48,8 @@ export interface ParcelProperties {
   merkezEnlem: number;
   merkezBoylam: number;
   sorguTarihi: string;
-  kaynak: 'TKGM-IBB-Canli' | 'TKGM-Canli' | 'TKGM-CBS-Simulasyon';
+  kaynak: 'TKGM-IBB-Canli' | 'TKGM-Canli' | 'OSM-Yapi-Izi' | 'Manuel-Giris' | 'TKGM-CBS-Simulasyon';
+  adres?: string;
   koseKoordinatlari: Array<{ no: number; lat: number; lng: number }>;
   jeoteknik?: GeotechnicalInfo;
   megsisId?: number | string;

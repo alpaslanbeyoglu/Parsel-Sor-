@@ -119,6 +119,8 @@ export const ParcelDetailsPanel: React.FC<ParcelDetailsPanelProps> = ({
   const p = parcel.properties;
   const geo = p.jeoteknik;
   const isLive = p.kaynak === 'TKGM-IBB-Canli' || p.kaynak === 'TKGM-Canli';
+  const isOsm = p.kaynak === 'OSM-Yapi-Izi';
+  const isManual = p.kaynak === 'Manuel-Giris';
   const centerLat = Number(p.merkezEnlem) || 41.0082;
   const centerLng = Number(p.merkezBoylam) || 28.9784;
 
@@ -182,7 +184,9 @@ export const ParcelDetailsPanel: React.FC<ParcelDetailsPanelProps> = ({
             </div>
 
             <h3 className="text-base font-bold text-slate-900 font-mono tabular-nums">
-              Ada {p.adaNo} / Parsel {p.parselNo}
+              {p.adaNo && p.adaNo !== '—'
+                ? `Ada ${p.adaNo} / Parsel ${p.parselNo}`
+                : p.adres || p.mevkii || 'Seçili Konum'}
             </h3>
 
             <div className="flex flex-wrap items-center gap-2 mt-1 text-xs text-slate-600">
@@ -193,6 +197,18 @@ export const ParcelDetailsPanel: React.FC<ParcelDetailsPanelProps> = ({
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-emerald-700 font-semibold">Canlı TKGM</span>
+                </>
+              )}
+              {isOsm && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-teal-700 font-semibold">OSM Bina İzi</span>
+                </>
+              )}
+              {isManual && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-700 font-semibold">Manuel Giriş</span>
                 </>
               )}
             </div>

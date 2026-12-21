@@ -287,12 +287,17 @@ async function fetchTkgmDistrictIdForLocal(localIlce: AdminRecord): Promise<numb
       });
       if (!res.ok) return null;
       const json = await res.json();
-      list = (json.features || []).map((f: any) => ({
-        id: Number(f.properties?.id),
-        text: String(f.properties?.text || ''),
-      }));
+      list = (json.features || [])
+        .map((f: any) => ({
+          id: Number(f.properties?.id),
+          text: String(f.properties?.text || ''),
+        }))
+        .filter((d: { id: number; text: string }) => Number.isFinite(d.id) && d.id > 0 && d.text.length > 0 && !/güncelleyiniz/i.test(d.text));
       if (list && list.length > 0) {
         tkgmDistrictCache.set(tkgmIlId, list);
+      } else {
+        tkgmLastFailureAt = Date.now();
+        return null;
       }
     } catch {
       tkgmLastFailureAt = Date.now();
@@ -433,6 +438,7 @@ function formatLiveTkgmFeature(rawFeature: any) {
 
 type TkgmQueryResult =
   | { status: 'ok'; feature: NonNullable<ReturnType<typeof formatLiveTkgmFeature>> }
+  | { status: 'auth_required'; message: string }
   | { status: 'not_found'; message: string }
   | { status: 'unavailable'; message: string };
 
@@ -443,18 +449,28 @@ async function fetchTkgmSingleEndpoint(pathSuffix: string): Promise<TkgmQueryRes
   ];
 
   let sawNotFound = false;
+  let sawAuthRequired = false;
   for (const base of bases) {
     try {
       const res = await fetch(`${base}/${pathSuffix}`, {
         headers: TKGM_HEADERS,
         signal: AbortSignal.timeout(4500),
       });
+      if (res.status === 401 || res.status === 403) {
+        sawAuthRequired = true;
+        break;
+      }
       if (res.status === 404 || res.status === 400) {
         sawNotFound = true;
         break;
       }
       if (!res.ok) continue;
-      const data = await res.json();
+      const text = await res.text();
+      if (/güncelleyiniz|e-devlet|oturum/i.test(text)) {
+        sawAuthRequired = true;
+        break;
+      }
+      const data = JSON.parse(text);
       const formatted = formatLiveTkgmFeature(data);
       if (formatted) {
         return { status: 'ok', feature: formatted };
@@ -466,6 +482,13 @@ async function fetchTkgmSingleEndpoint(pathSuffix: string): Promise<TkgmQueryRes
     }
   }
 
+  if (sawAuthRequired) {
+    return {
+      status: 'auth_required',
+      message:
+        'TKGM MEGSİS servisi şu anda e-Devlet / yeni istemci doğrulaması istiyor. Haritadan bina seçerek (OSM), adres arayarak, manuel tapu alanı girerek veya GeoJSON yükleyerek devam edebilirsiniz.',
+    };
+  }
   if (sawNotFound) {
     return { status: 'not_found', message: 'Kayıtlı TKGM parseli bulunamadı.' };
   }
@@ -475,10 +498,125 @@ async function fetchTkgmSingleEndpoint(pathSuffix: string): Promise<TkgmQueryRes
   };
 }
 
+const OSM_HEADERS = {
+  'User-Agent': 'TKGMParselPro/1.0 (https://app.tkgm-parsel-pro; urban-renewal-feasibility)',
+  Accept: 'application/json',
+  'Accept-Language': 'tr,en;q=0.8',
+};
+
+function mapOsmBuildingTypeToTr(category?: string, type?: string): string {
+  const t = String(type || '').toLowerCase();
+  if (category === 'building') {
+    if (t === 'apartments') return 'Apartman / Konut (OSM)';
+    if (t === 'commercial' || t === 'retail') return 'Ticari / İş Yeri (OSM)';
+    if (t === 'office') return 'Ofis / İş Merkezi (OSM)';
+    if (t === 'house' || t === 'detached' || t === 'residential') return 'Konut / Bina (OSM)';
+    if (t === 'hotel') return 'Otel / Turizm (OSM)';
+    if (t === 'school' || t === 'university') return 'Eğitim Yapısı (OSM)';
+    if (t === 'hospital') return 'Sağlık Yapısı (OSM)';
+    if (t === 'mosque') return 'İbadethane (OSM)';
+    return 'Yapılı Alan / Bina (OSM)';
+  }
+  return 'Arsa / Konum (OSM — Alanı Manuel Doğrulayın)';
+}
+
+function formatOsmLocationFeature(raw: any, reqLat: number, reqLng: number) {
+  const addr = raw?.address || {};
+  const ilAd = normalizeTrUpper(String(addr.province || addr.state || addr.city || 'İSTANBUL'));
+  const ilceAd = normalizeTrUpper(String(addr.town || addr.county || addr.city_district || addr.district || 'MERKEZ'));
+  const mahalleAd = normalizeTrUpper(
+    String(addr.suburb || addr.neighbourhood || addr.quarter || addr.village || 'MERKEZ').replace(/\s+MAHALLES[İI]$/i, '')
+  );
+
+  const rawGeom = raw?.geojson;
+  const hasPolygon =
+    rawGeom &&
+    (rawGeom.type === 'Polygon' || rawGeom.type === 'MultiPolygon') &&
+    Array.isArray(rawGeom.coordinates) &&
+    rawGeom.coordinates.length > 0 &&
+    raw?.category === 'building';
+
+  let geometry: any = null;
+  let areaSqm = 0;
+  let perimeterM = 0;
+  let centerLat = Number(reqLat.toFixed(6));
+  let centerLng = Number(reqLng.toFixed(6));
+  let koseKoordinatlari: Array<{ no: number; lat: number; lng: number }> = [];
+
+  if (hasPolygon) {
+    const ring: number[][] = rawGeom.type === 'MultiPolygon' ? rawGeom.coordinates[0][0] : rawGeom.coordinates[0];
+    if (Array.isArray(ring) && ring.length >= 4) {
+      geometry = rawGeom;
+      const metrics = computePolygonMetrics(ring);
+      areaSqm = Math.round(metrics.areaSqm * 100) / 100;
+      perimeterM = metrics.perimeterM;
+      const centroid = computePolygonCentroid(rawGeom, reqLat, reqLng);
+      centerLat = centroid.lat;
+      centerLng = centroid.lng;
+      koseKoordinatlari = ring.slice(0, -1).map(([lng, lat], idx) => ({
+        no: idx + 1,
+        lat: Number(Number(lat).toFixed(6)),
+        lng: Number(Number(lng).toFixed(6)),
+      }));
+    }
+  }
+
+  // Only keep real geometry when OpenStreetMap returned an actual building footprint
+  const displayArea = areaSqm > 10 ? areaSqm : 0;
+  const alanFormatted =
+    displayArea > 0
+      ? `~${new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 0 }).format(displayArea)} m²`
+      : 'Alan Giriniz';
+
+  const streetParts = [addr.road, addr.house_number].filter(Boolean).join(' No:');
+  const adres = streetParts || String(raw?.display_name || '').split(',').slice(0, 3).join(', ').trim();
+
+  const jeoteknik = generateGeotechnicalData(ilceAd, centerLat, centerLng);
+  const tkgmUrl = `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${centerLat}/${centerLng}`;
+  const kentRehberiUrl = getDistrictKentRehberiInfo(ilAd, ilceAd, centerLat, centerLng).url;
+  const eplanUrl = 'https://planaski.ibb.gov.tr/';
+
+  const osmId = raw?.osm_id ? String(raw.osm_id) : `${Math.round(reqLat * 10000)}-${Math.round(reqLng * 10000)}`;
+
+  return {
+    type: 'Feature' as const,
+    geometry: geometry || { type: 'Polygon' as const, coordinates: [] },
+    properties: {
+      id: `osm-${osmId}`,
+      ilId: 341,
+      ilAd,
+      ilceId: 0,
+      ilceAd,
+      mahalleId: 0,
+      mahalleAd,
+      adaNo: '—',
+      parselNo: '—',
+      alan: displayArea,
+      alanFormatted,
+      nitelik: mapOsmBuildingTypeToTr(raw?.category, raw?.type),
+      mevkii: adres || `${mahalleAd} Mevkii`,
+      adres,
+      pafta: 'e-Devlet / TKGM',
+      zeminKmdurum: 'OpenStreetMap Konum',
+      ozet: `${ilAd} / ${ilceAd} / ${mahalleAd}${adres ? ` — ${adres}` : ''}`,
+      cevreUzunlugu: perimeterM,
+      merkezEnlem: centerLat,
+      merkezBoylam: centerLng,
+      sorguTarihi: new Date().toISOString(),
+      kaynak: 'OSM-Yapi-Izi' as const,
+      koseKoordinatlari,
+      jeoteknik,
+      tkgmUrl,
+      kentRehberiUrl,
+      eplanUrl,
+    },
+  };
+}
+
 async function queryLiveTkgmParcelByCoordinate(lat: number, lng: number): Promise<TkgmQueryResult> {
   // 1. Exact coordinate lookup on official TKGM MEGSIS
   const exact = await fetchTkgmSingleEndpoint(`${lat.toFixed(6)}/${lng.toFixed(6)}`);
-  if (exact.status === 'ok' || exact.status === 'unavailable') {
+  if (exact.status === 'ok' || exact.status === 'unavailable' || exact.status === 'auth_required') {
     return exact;
   }
 
@@ -638,8 +776,11 @@ export function createTkgmApiApp(): Express {
     }
 
     res.setHeader('Cache-Control', 'no-store');
-    res.status(result.status === 'not_found' ? 404 : 503).json({
+    const httpStatus =
+      result.status === 'not_found' ? 404 : result.status === 'auth_required' ? 403 : 503;
+    res.status(httpStatus).json({
       status: 'error',
+      code: result.status === 'auth_required' ? 'TKGM_AUTH_REQUIRED' : result.status.toUpperCase(),
       message: result.message,
     });
   });
@@ -662,10 +803,82 @@ export function createTkgmApiApp(): Express {
     }
 
     res.setHeader('Cache-Control', 'no-store');
-    res.status(result.status === 'not_found' ? 404 : 503).json({
+    const httpStatus =
+      result.status === 'not_found' ? 404 : result.status === 'auth_required' ? 403 : 503;
+    res.status(httpStatus).json({
       status: 'error',
+      code: result.status === 'auth_required' ? 'TKGM_AUTH_REQUIRED' : result.status.toUpperCase(),
       message: result.message,
     });
+  });
+
+  // OpenStreetMap Nominatim reverse-geocode fallback (real building footprint + Turkish address, no e-Devlet needed)
+  app.get('/api/osm/konum', async (req, res) => {
+    const lat = parseFloat(String(req.query.lat));
+    const lng = parseFloat(String(req.query.lng));
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+      res.status(400).json({ status: 'error', message: 'Geçerli enlem ve boylam gerekli.' });
+      return;
+    }
+
+    try {
+      const osmRes = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat.toFixed(6)}&lon=${lng.toFixed(6)}&zoom=18&addressdetails=1&polygon_geojson=1`,
+        {
+          headers: OSM_HEADERS,
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      if (!osmRes.ok) {
+        res.status(502).json({ status: 'error', message: 'Harita adres servisi şu an yanıt vermiyor.' });
+        return;
+      }
+      const raw = await osmRes.json();
+      const feature = formatOsmLocationFeature(raw, lat, lng);
+      res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+      res.json({ status: 'ok', feature, source: 'osm' });
+    } catch {
+      res.status(502).json({ status: 'error', message: 'Konum bilgisi alınamadı.' });
+    }
+  });
+
+  // OpenStreetMap address / neighborhood / street search scoped to Turkey
+  app.get('/api/osm/ara', async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (q.length < 3) {
+      res.json({ status: 'ok', data: [] });
+      return;
+    }
+
+    try {
+      const osmRes = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=tr&limit=6&addressdetails=1&q=${encodeURIComponent(q)}`,
+        {
+          headers: OSM_HEADERS,
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      if (!osmRes.ok) {
+        res.status(502).json({ status: 'error', message: 'Adres arama servisine ulaşılamadı.' });
+        return;
+      }
+      const list = await osmRes.json();
+      const data = (Array.isArray(list) ? list : []).map((item: any) => ({
+        id: String(item.place_id || `${item.lat}-${item.lon}`),
+        displayName: String(item.display_name || ''),
+        lat: Number(item.lat),
+        lng: Number(item.lon),
+        type: String(item.type || ''),
+        ilAd: normalizeTrUpper(String(item.address?.province || item.address?.state || 'İSTANBUL')),
+        ilceAd: normalizeTrUpper(String(item.address?.town || item.address?.county || item.address?.city_district || '')),
+        mahalleAd: normalizeTrUpper(String(item.address?.suburb || item.address?.neighbourhood || item.address?.quarter || '')),
+      }));
+      res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400');
+      res.json({ status: 'ok', data });
+    } catch {
+      res.status(502).json({ status: 'error', message: 'Adres araması başarısız oldu.' });
+    }
   });
 
   return app;

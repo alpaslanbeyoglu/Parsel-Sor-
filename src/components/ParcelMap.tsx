@@ -436,7 +436,7 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
       group.clearLayers();
     } catch {}
 
-    if (!activeParcel || !activeParcel.geometry) return;
+    if (!activeParcel) return;
 
     if (clickMarkerRef.current) {
       try {
@@ -446,21 +446,33 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
     }
 
     try {
-      const geoJsonLayer = L.geoJSON(activeParcel, {
-        style: {
-          color: '#0284c7',
-          weight: 3.5,
-          opacity: 1,
-          fillColor: '#38bdf8',
-          fillOpacity: 0.36,
-        },
-      });
-
       const props = activeParcel.properties || ({} as any);
       const mLat = Number(props.merkezEnlem) || 41.0082;
       const mLng = Number(props.merkezBoylam) || 28.9784;
+      const isOsm = props.kaynak === 'OSM-Yapi-Izi';
+      const isManual = props.kaynak === 'Manuel-Giris';
+      const hasGeomCoords =
+        activeParcel.geometry &&
+        Array.isArray(activeParcel.geometry.coordinates) &&
+        activeParcel.geometry.coordinates.length > 0 &&
+        Array.isArray(activeParcel.geometry.coordinates[0]) &&
+        activeParcel.geometry.coordinates[0].length > 0;
 
       const kentInfo = getDistrictKentRehberiInfo(props.ilAd, props.ilceAd, mLat, mLng);
+      const sourceLabel = isOsm
+        ? 'OSM Bina İzi (Tahmini)'
+        : isManual
+          ? 'Manuel Tapu Girişi'
+          : 'Canlı TKGM';
+      const sourceColorClass = isOsm
+        ? 'text-teal-700'
+        : isManual
+          ? 'text-amber-700'
+          : 'text-emerald-700';
+      const headingText =
+        props.adaNo && props.adaNo !== '—'
+          ? `Ada ${props.adaNo} / Parsel ${props.parselNo}`
+          : props.adres || props.mevkii || `${props.mahalleAd || 'Seçili Konum'}`;
 
       const popupHtml = `
         <div class="p-3.5 text-slate-900 font-sans">
@@ -468,11 +480,11 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
             ${props.ilAd || 'İSTANBUL'} · ${props.ilceAd || ''} · ${props.mahalleAd || ''}
           </div>
           <div class="text-sm font-bold font-mono text-slate-900 mb-2">
-            Ada ${props.adaNo || '-'} / Parsel ${props.parselNo || '-'}
+            ${headingText}
           </div>
           <div class="grid grid-cols-2 gap-2 pt-2 pb-2 border-t border-slate-200 text-xs">
             <div>
-              <span class="text-slate-500 block text-[10px] font-medium">Tapu Alanı</span>
+              <span class="text-slate-500 block text-[10px] font-medium">${isOsm ? 'Tahmini Taban' : 'Tapu Alanı'}</span>
               <span class="font-mono font-bold text-slate-950 text-sm">${props.alanFormatted || '-'}</span>
             </div>
             <div>
@@ -488,9 +500,9 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
               <span class="font-mono font-semibold text-rose-700 text-xs">${props.jeoteknik?.pgaIvm || '0.40g'}</span>
             </div>
           </div>
-          <div class="mt-2 pt-2 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500 font-mono">
+          <div class="mt-2 pt-2 border-t border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-500 font-mono">
             <span>${mLat.toFixed(5)}, ${mLng.toFixed(5)}</span>
-            <span class="text-emerald-700 font-sans font-semibold">Canlı TKGM</span>
+            <span class="${sourceColorClass} font-sans font-semibold shrink-0">${sourceLabel}</span>
           </div>
           <div class="mt-2 pt-2 border-t border-slate-200 grid grid-cols-3 gap-1 text-center text-[11px] font-semibold">
             <a href="${props.tkgmUrl || `https://parselsorgu.tkgm.gov.tr/#ara/cografi/${mLat}/${mLng}`}" target="_blank" rel="noopener noreferrer" class="py-1.5 px-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded transition-colors">TKGM ↗</a>
@@ -500,47 +512,90 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
         </div>
       `;
 
-      geoJsonLayer.bindPopup(popupHtml);
-      geoJsonLayer.addTo(group);
-
-      // Center Label Marker (clean, auto-sized, zero decorative pulsing dots)
-      const centerIcon = L.divIcon({
-        className: 'custom-parcel-center',
-        html: `<div class="tkgm-parcel-center-label">
-          <span>Ada ${props.adaNo || '-'} / Parsel ${props.parselNo || '-'} · ${props.alanFormatted || ''}</span>
-        </div>`,
-        iconSize: [0, 0],
-        iconAnchor: [0, 0],
-      });
-      L.marker([mLat, mLng], {
-        icon: centerIcon,
-        interactive: false,
-      }).addTo(group);
-
-      // Vertex Markers (K1..Kn)
-      const vertices = Array.isArray(props.koseKoordinatlari) ? props.koseKoordinatlari : [];
-      if (showVertices && vertices.length > 0) {
-        vertices.forEach((pt) => {
-          const pLat = Number(pt.lat);
-          const pLng = Number(pt.lng);
-          if (isNaN(pLat) || isNaN(pLng)) return;
-          const vm = L.circleMarker([pLat, pLng], {
-            radius: 4,
-            color: '#0f172a',
-            weight: 1.5,
-            fillColor: '#facc15',
-            fillOpacity: 1,
-          });
-          vm.bindTooltip(`K${pt.no}: ${pLat.toFixed(5)}, ${pLng.toFixed(5)}`, {
-            direction: 'top',
-            className: 'tkgm-vertex-label',
-          });
-          vm.addTo(group);
+      if (hasGeomCoords) {
+        const geoJsonLayer = L.geoJSON(activeParcel, {
+          style: isOsm
+            ? {
+                color: '#0d9488',
+                weight: 3,
+                dashArray: '6 4',
+                opacity: 1,
+                fillColor: '#2dd4bf',
+                fillOpacity: 0.34,
+              }
+            : {
+                color: '#0284c7',
+                weight: 3.5,
+                opacity: 1,
+                fillColor: '#38bdf8',
+                fillOpacity: 0.36,
+              },
         });
-      }
+        geoJsonLayer.bindPopup(popupHtml);
+        geoJsonLayer.addTo(group);
 
-      const bounds = geoJsonLayer.getBounds();
-      safeFlyToBounds(map, bounds, 0.7);
+        const centerIcon = L.divIcon({
+          className: 'custom-parcel-center',
+          html: `<div class="tkgm-parcel-center-label">
+            <span>${props.adaNo && props.adaNo !== '—' ? `Ada ${props.adaNo} / Parsel ${props.parselNo}` : props.mahalleAd || 'Bina'} · ${props.alanFormatted || ''}</span>
+          </div>`,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        });
+        L.marker([mLat, mLng], {
+          icon: centerIcon,
+          interactive: false,
+        }).addTo(group);
+
+        const vertices = Array.isArray(props.koseKoordinatlari) ? props.koseKoordinatlari : [];
+        if (showVertices && vertices.length > 0) {
+          vertices.forEach((pt) => {
+            const pLat = Number(pt.lat);
+            const pLng = Number(pt.lng);
+            if (isNaN(pLat) || isNaN(pLng)) return;
+            const vm = L.circleMarker([pLat, pLng], {
+              radius: 4,
+              color: '#0f172a',
+              weight: 1.5,
+              fillColor: isOsm ? '#5eead4' : '#facc15',
+              fillOpacity: 1,
+            });
+            vm.bindTooltip(`K${pt.no}: ${pLat.toFixed(5)}, ${pLng.toFixed(5)}`, {
+              direction: 'top',
+              className: 'tkgm-vertex-label',
+            });
+            vm.addTo(group);
+          });
+        }
+
+        safeFlyToBounds(map, geoJsonLayer.getBounds(), 0.7);
+      } else {
+        // Pin marker for manual tapu entry or non-building OSM point (never draws a fake polygon)
+        const pinMarker = L.circleMarker([mLat, mLng], {
+          radius: 9,
+          color: '#ffffff',
+          weight: 2.5,
+          fillColor: isManual ? '#d97706' : '#0d9488',
+          fillOpacity: 0.95,
+        });
+        pinMarker.bindPopup(popupHtml);
+        pinMarker.addTo(group);
+
+        const centerIcon = L.divIcon({
+          className: 'custom-parcel-center',
+          html: `<div class="tkgm-parcel-center-label">
+            <span>${headingText} · ${props.alanFormatted || ''}</span>
+          </div>`,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        });
+        L.marker([mLat, mLng], {
+          icon: centerIcon,
+          interactive: false,
+        }).addTo(group);
+
+        safeFlyTo(map, mLat, mLng, 18, 0.7);
+      }
     } catch (renderErr) {
       console.warn('Parcel polygon render error caught:', renderErr);
     }
@@ -751,10 +806,17 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
               >
                 <div className="text-[11px] font-semibold text-blue-600 truncate">
                   {activeParcel.properties.ilAd} · {activeParcel.properties.ilceAd} · {activeParcel.properties.mahalleAd}
+                  {activeParcel.properties.kaynak === 'OSM-Yapi-Izi'
+                    ? ' · OSM Bina İzi'
+                    : activeParcel.properties.kaynak === 'Manuel-Giris'
+                      ? ' · Manuel'
+                      : ''}
                 </div>
                 <div className="text-sm font-bold font-mono tabular-nums text-slate-900 flex items-center gap-2">
                   <span className="truncate">
-                    Ada {activeParcel.properties.adaNo} / Parsel {activeParcel.properties.parselNo}
+                    {activeParcel.properties.adaNo && activeParcel.properties.adaNo !== '—'
+                      ? `Ada ${activeParcel.properties.adaNo} / Parsel ${activeParcel.properties.parselNo}`
+                      : activeParcel.properties.adres || activeParcel.properties.mevkii || 'Seçili Konum'}
                   </span>
                   <span className="text-slate-300 font-sans" aria-hidden="true">·</span>
                   <span className="text-blue-700 shrink-0">{activeParcel.properties.alanFormatted}</span>
@@ -813,8 +875,9 @@ export const ParcelMap: React.FC<ParcelMapProps> = ({
                   <div>
                     <div className="text-[10px] text-slate-500 font-medium">Köşe / Çevre</div>
                     <div className="font-mono tabular-nums font-semibold text-slate-900">
-                      {activeParcel.properties.koseKoordinatlari?.length || 4} ·{' '}
-                      {Math.round(activeParcel.properties.cevreUzunlugu || 0)}m
+                      {activeParcel.properties.koseKoordinatlari?.length
+                        ? `${activeParcel.properties.koseKoordinatlari.length} · ${Math.round(activeParcel.properties.cevreUzunlugu || 0)}m`
+                        : '—'}
                     </div>
                   </div>
                 </div>
